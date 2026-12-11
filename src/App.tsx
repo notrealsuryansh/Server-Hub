@@ -1,0 +1,89 @@
+import { ServerFormDialog, ImportConfigDialog } from './components/modals/ServerModals';
+import { AppShell } from './components/shell/AppShell';
+import { CommandPalette } from './components/shell/CommandPalette';
+import { ToastProvider } from './components/ui/Toast';
+import { ServerHubProvider, useServerHub } from './context/ServerHubContext';
+import { AlertsPage } from './pages/AlertsPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { EnvironmentsPage } from './pages/EnvironmentsPage';
+import { FilesPage } from './pages/FilesPage';
+import { GroupsPage } from './pages/GroupsPage';
+import { LogsPage } from './pages/LogsPage';
+import { McpPage } from './pages/McpPage';
+import { MetricsPage } from './pages/MetricsPage';
+import { PortsPage } from './pages/PortsPage';
+import { ProcessesPage } from './pages/ProcessesPage';
+import { RemoteServersPage } from './pages/RemoteServersPage';
+import { ServersPage } from './pages/ServersPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { TerminalPage } from './pages/TerminalPage';
+
+function ActiveRouteView() {
+  const {
+    route,
+    addServerModalOpen,
+    setAddServerModalOpen,
+    importConfigModalOpen,
+    setImportConfigModalOpen,
+  } = useServerHub();
+
+  const renderPage = () => {
+    switch (route) {
+      case 'dashboard':
+        return <DashboardPage />;
+      case 'servers':
+        return <ServersPage />;
+      case 'groups':
+        return <GroupsPage />;
+      case 'logs':
+        return <LogsPage />;
+      case 'metrics':
+        return <MetricsPage />;
+      case 'processes':
+        return <ProcessesPage />;
+      case 'ports':
+        return <PortsPage />;
+      case 'files':
+        return <FilesPage />;
+      case 'terminal':
+        return <TerminalPage />;
+      case 'remote':
+        return <RemoteServersPage />;
+      case 'environments':
+        return <EnvironmentsPage />;
+      case 'alerts':
+        return <AlertsPage />;
+      case 'mcp':
+        return <McpPage />;
+      case 'settings':
+        return <SettingsPage />;
+      default:
+        return <DashboardPage />;
+    }
+  };
+
+  return (
+    <>
+      <AppShell>{renderPage()}</AppShell>
+      <CommandPalette />
+      <ServerFormDialog
+        open={addServerModalOpen}
+        onClose={() => setAddServerModalOpen(false)}
+      />
+      <ImportConfigDialog
+        open={importConfigModalOpen}
+        onClose={() => setImportConfigModalOpen(false)}
+      />
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <ServerHubProvider>
+        <ActiveRouteView />
+      </ServerHubProvider>
+    </ToastProvider>
+  );
+}

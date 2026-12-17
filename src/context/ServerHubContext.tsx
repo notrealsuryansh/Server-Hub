@@ -1,12 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '../shared/defaults';
 import type {
   ActivityItem,
   AlertItem,
+  ApiRequestDraft,
   AppSettings,
   DetectedRuntimeInfo,
   EnvVariable,
   HostMetricsSnapshot,
+  IncidentEvent,
   LogEntry,
   ManagedServer,
   MonoFontChoice,
@@ -14,8 +16,11 @@ import type {
   RouteId,
   ServerGroup,
   StorageStats,
+  WebhookEvent,
 } from '../shared/types';
 import { api } from '../lib/api';
+import { apiUrl } from '../lib/apiBase';
+import { setPreferNativeTauriBridge } from '../lib/tauriBridge';
 import { useToast } from '../components/ui/Toast';
 
 export interface MetricPoint {
@@ -36,6 +41,9 @@ interface ServerHubContextValue {
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  commandPaletteQuery: string;
+  setCommandPaletteQuery: React.Dispatch<React.SetStateAction<string>>;
+  openCommandPalette: (initialQuery?: string) => void;
   addServerModalOpen: boolean;
   setAddServerModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   importConfigModalOpen: boolean;
@@ -54,9 +62,17 @@ interface ServerHubContextValue {
   alerts: AlertItem[];
   activities: ActivityItem[];
   logs: LogEntry[];
+  incidents: IncidentEvent[];
+  webhooks: WebhookEvent[];
+  apiReplayDraft: ApiRequestDraft | null;
+  setApiReplayDraft: React.Dispatch<React.SetStateAction<ApiRequestDraft | null>>;
   detectedRuntimes: DetectedRuntimeInfo[];
+  selectedControlServerId: string | null;
+  setSelectedControlServerId: React.Dispatch<React.SetStateAction<string | null>>;
 
   updateSettings: (next: AppSettings, persist?: boolean) => Promise<void>;
+  setUiZoom: (nextPercent: number) => void;
+  adjustUiZoom: (deltaPercent: number) => void;
   resetSettings: () => Promise<void>;
   refreshAll: () => Promise<void>;
   refreshRuntimes: () => Promise<void>;
@@ -93,6 +109,9 @@ interface ServerHubContextValue {
   ackAllAlerts: () => Promise<void>;
   clearAlerts: () => Promise<void>;
   refreshAlerts: () => Promise<void>;
+  refreshIncidents: () => Promise<void>;
+  refreshWebhooks: () => Promise<void>;
+  clearWebhooks: () => Promise<void>;
 }
 
 const ServerHubContext = createContext<ServerHubContextValue | null>(null);
@@ -103,9 +122,81 @@ const MONO_FONT_MAP: Record<MonoFontChoice, string> = {
   'fira-code': '"Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace',
 };
 
+function parseHex(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+  const num = Number.parseInt(full, 16);
+  if (Number.isNaN(num)) return [255, 45, 85];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function toHex([r, g, b]: [number, number, number]): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const linearize = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+function contrastRatio(l1: number, l2: number): number {
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function computeAccentTokens(hex: string, resolvedTheme: 'true-black' | 'dark' | 'light') {
+  const rgb = parseHex(hex);
+  const lum = relativeLuminance(rgb);
+
+  let accentFill = hex;
+  let accentContrast = '#ffffff';
+  const whiteContrast = contrastRatio(1, lum);
+
+  if (whiteContrast >= 4.55) {
+    accentFill = hex;
+    accentContrast = '#ffffff';
+  } else if (lum > 0.24) {
+    accentFill = hex;
+    accentContrast = '#09090b';
+  } else {
+    let cur = rgb;
+    for (let i = 0; i < 16; i += 1) {
+      cur = [cur[0] * 0.93, cur[1] * 0.93, cur[2] * 0.93];
+      if (contrastRatio(1, relativeLuminance(cur)) >= 4.65) break;
+    }
+    accentFill = toHex(cur);
+    accentContrast = '#ffffff';
+  }
+
+  let accentText = hex;
+  if (resolvedTheme === 'light') {
+    let cur = rgb;
+    for (let i = 0; i < 20; i += 1) {
+      if (contrastRatio(1, relativeLuminance(cur)) >= 4.7) break;
+      cur = [cur[0] * 0.88, cur[1] * 0.88, cur[2] * 0.88];
+    }
+    accentText = toHex(cur);
+  } else {
+    const bgLum = resolvedTheme === 'dark' ? 0.008 : 0.0056;
+    let cur = rgb;
+    for (let i = 0; i < 16; i += 1) {
+      if (contrastRatio(relativeLuminance(cur), bgLum) >= 4.8) break;
+      cur = [cur[0] + (255 - cur[0]) * 0.14, cur[1] + (255 - cur[1]) * 0.14, cur[2] + (255 - cur[2]) * 0.14];
+    }
+    accentText = toHex(cur);
+  }
+
+  return { accentFill, accentText, accentContrast };
+}
+
 function applyAppearanceToDom(settings: AppSettings) {
   const root = document.documentElement;
-  const { theme, accentColor, density, fontSize, monoFont, reducedMotion, glassEffects } =
+  const { theme, accentColor, density, fontSize, zoomPercent, monoFont, reducedMotion, glassEffects } =
     settings.appearance;
 
   let resolvedTheme: 'true-black' | 'dark' | 'light' = 'true-black';
@@ -129,10 +220,17 @@ function applyAppearanceToDom(settings: AppSettings) {
     root.classList.add('dark');
   }
 
-  root.style.setProperty('--accent', accentColor || '#14B8A6');
-  root.style.setProperty('--accent-contrast', resolvedTheme === 'light' ? '#ffffff' : '#042f2e');
+  const baseAccent = accentColor || '#FF2D55';
+  const tokens = computeAccentTokens(baseAccent, resolvedTheme);
+  const clampedZoom = Math.min(130, Math.max(80, Math.round(zoomPercent || 100)));
+  root.style.setProperty('--accent', baseAccent);
+  root.style.setProperty('--accent-fill', tokens.accentFill);
+  root.style.setProperty('--accent-text', tokens.accentText);
+  root.style.setProperty('--accent-contrast', tokens.accentContrast);
   root.style.setProperty('--ui-font-size', `${fontSize || 14}px`);
+  root.style.setProperty('--ui-zoom', String(clampedZoom / 100));
   root.style.setProperty('--mono-font-family', MONO_FONT_MAP[monoFont] || MONO_FONT_MAP.jetbrains);
+  setPreferNativeTauriBridge(settings.developerMode.preferNativeTauriBridge);
 }
 
 const VALID_ROUTES = new Set<RouteId>([
@@ -144,6 +242,9 @@ const VALID_ROUTES = new Set<RouteId>([
   'processes',
   'ports',
   'files',
+  'git',
+  'doctor',
+  'api-client',
   'terminal',
   'remote',
   'environments',
@@ -163,6 +264,11 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const [route, setRouteState] = useState<RouteId>(() => readInitialHashRoute() || 'dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteQuery, setCommandPaletteQuery] = useState('');
+  const openCommandPalette = useCallback((initialQuery = '') => {
+    setCommandPaletteQuery(initialQuery);
+    setCommandPaletteOpen(true);
+  }, []);
   const [addServerModalOpen, setAddServerModalOpen] = useState(false);
   const [importConfigModalOpen, setImportConfigModalOpen] = useState(false);
 
@@ -179,7 +285,11 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [incidents, setIncidents] = useState<IncidentEvent[]>([]);
+  const [webhooks, setWebhooks] = useState<WebhookEvent[]>([]);
+  const [apiReplayDraft, setApiReplayDraft] = useState<ApiRequestDraft | null>(null);
   const [detectedRuntimes, setDetectedRuntimes] = useState<DetectedRuntimeInfo[]>([]);
+  const [selectedControlServerId, setSelectedControlServerId] = useState<string | null>(null);
   const maxLogBufferRef = useRef(2000);
 
   const setRoute = useCallback((next: RouteId) => {
@@ -211,6 +321,8 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
         alertsRes,
         logsRes,
         runtimesRes,
+        incidentsRes,
+        webhooksRes,
       ] = await Promise.all([
         api.getSettings(),
         api.getMetrics(),
@@ -222,6 +334,8 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
         api.listAlerts(),
         api.listLogs('all', 500),
         api.detectRuntimes(false),
+        api.listIncidents(100),
+        api.listWebhooks(),
       ]);
       setSettings(settingsRes.settings);
       setStorage(settingsRes.storage);
@@ -240,6 +354,8 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       setActivities(alertsRes.activities);
       setLogs(logsRes.logs);
       setDetectedRuntimes(runtimesRes.runtimes);
+      setIncidents(incidentsRes.incidents);
+      setWebhooks(webhooksRes.webhooks);
     } catch (err) {
       pushToast('error', 'Failed to load ServerHub state', err instanceof Error ? err.message : undefined);
     } finally {
@@ -269,7 +385,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
 
   // Live SSE subscription
   useEffect(() => {
-    const es = new EventSource('/api/stream');
+    const es = new EventSource(apiUrl('/api/stream'));
     es.onopen = () => setStreamConnected(true);
     es.onerror = () => setStreamConnected(false);
 
@@ -340,29 +456,26 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       }
     });
 
+    es.addEventListener('incident', (ev) => {
+      try {
+        const inc = JSON.parse((ev as MessageEvent).data) as IncidentEvent;
+        setIncidents((prev) => [inc, ...prev].slice(0, 150));
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('webhook', (ev) => {
+      try {
+        const wh = JSON.parse((ev as MessageEvent).data) as WebhookEvent;
+        setWebhooks((prev) => [wh, ...prev].slice(0, 150));
+      } catch {
+        // ignore
+      }
+    });
+
     return () => es.close();
   }, []);
-
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      const k = e.key.toLowerCase();
-      if (k === 'k') {
-        e.preventDefault();
-        setCommandPaletteOpen((o) => !o);
-      } else if (k === 'b') {
-        e.preventDefault();
-        setSidebarCollapsed((c) => !c);
-      } else if (k === ',') {
-        e.preventDefault();
-        setRoute('settings');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setRoute]);
 
   const updateSettings = useCallback(
     async (next: AppSettings, persist = true) => {
@@ -379,6 +492,68 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     },
     [pushToast]
   );
+
+  const settingsRef = useRef(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const setUiZoom = useCallback(
+    (nextPercent: number) => {
+      const clamped = Math.min(130, Math.max(80, Math.round(nextPercent / 5) * 5));
+      const current = settingsRef.current;
+      if ((current.appearance.zoomPercent || 100) === clamped) return;
+      void updateSettings(
+        {
+          ...current,
+          appearance: {
+            ...current.appearance,
+            zoomPercent: clamped,
+          },
+        },
+        true
+      );
+    },
+    [updateSettings]
+  );
+
+  const adjustUiZoom = useCallback(
+    (deltaPercent: number) => {
+      const currentZoom = settingsRef.current.appearance.zoomPercent || 100;
+      setUiZoom(currentZoom + deltaPercent);
+    },
+    [setUiZoom]
+  );
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const k = e.key.toLowerCase();
+      if (k === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((o) => !o);
+      } else if (k === 'b') {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
+      } else if (k === ',') {
+        e.preventDefault();
+        setRoute('settings');
+      } else if (k === '=' || k === '+') {
+        e.preventDefault();
+        adjustUiZoom(10);
+      } else if (k === '-') {
+        e.preventDefault();
+        adjustUiZoom(-10);
+      } else if (k === '0') {
+        e.preventDefault();
+        setUiZoom(100);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [adjustUiZoom, setRoute, setUiZoom]);
 
   const resetSettings = useCallback(async () => {
     const res = await api.resetSettings();
@@ -578,66 +753,154 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     setActivities(res.activities);
   }, []);
 
-  return (
-    <ServerHubContext.Provider
-      value={{
-        route,
-        setRoute,
-        sidebarCollapsed,
-        setSidebarCollapsed,
-        commandPaletteOpen,
-        setCommandPaletteOpen,
-        addServerModalOpen,
-        setAddServerModalOpen,
-        importConfigModalOpen,
-        setImportConfigModalOpen,
-        loading,
-        streamConnected,
-        settings,
-        storage,
-        metrics,
-        metricsHistory,
-        servers,
-        groups,
-        remotes,
-        envVars,
-        alerts,
-        activities,
-        logs,
-        detectedRuntimes,
-        updateSettings,
-        resetSettings,
-        refreshAll,
-        refreshRuntimes,
-        refreshLogs,
-        clearLogs,
-        saveServer,
-        batchConfigureServers,
-        updateServer,
-        deleteServer,
-        startServer,
-        stopServer,
-        forceStopServer,
-        restartServer,
-        checkServerHealth,
-        saveGroup,
-        deleteGroup,
-        groupAction,
-        saveRemote,
-        probeRemote,
-        deleteRemote,
-        saveEnvVar,
-        importEnvVars,
-        deleteEnvVar,
-        ackAlert,
-        ackAllAlerts,
-        clearAlerts,
-        refreshAlerts,
-      }}
-    >
-      {children}
-    </ServerHubContext.Provider>
+  const refreshIncidents = useCallback(async () => {
+    const res = await api.listIncidents(100);
+    setIncidents(res.incidents);
+  }, []);
+
+  const refreshWebhooks = useCallback(async () => {
+    const res = await api.listWebhooks();
+    setWebhooks(res.webhooks);
+  }, []);
+
+  const clearWebhooks = useCallback(async () => {
+    const res = await api.clearWebhooks();
+    setWebhooks(res.webhooks);
+  }, []);
+
+  const value = useMemo<ServerHubContextValue>(
+    () => ({
+      route,
+      setRoute,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      commandPaletteQuery,
+      setCommandPaletteQuery,
+      openCommandPalette,
+      addServerModalOpen,
+      setAddServerModalOpen,
+      importConfigModalOpen,
+      setImportConfigModalOpen,
+      loading,
+      streamConnected,
+      settings,
+      storage,
+      metrics,
+      metricsHistory,
+      servers,
+      groups,
+      remotes,
+      envVars,
+      alerts,
+      activities,
+      logs,
+      incidents,
+      webhooks,
+      apiReplayDraft,
+      setApiReplayDraft,
+      detectedRuntimes,
+      selectedControlServerId,
+      setSelectedControlServerId,
+      updateSettings,
+      setUiZoom,
+      adjustUiZoom,
+      resetSettings,
+      refreshAll,
+      refreshRuntimes,
+      refreshLogs,
+      clearLogs,
+      saveServer,
+      batchConfigureServers,
+      updateServer,
+      deleteServer,
+      startServer,
+      stopServer,
+      forceStopServer,
+      restartServer,
+      checkServerHealth,
+      saveGroup,
+      deleteGroup,
+      groupAction,
+      saveRemote,
+      probeRemote,
+      deleteRemote,
+      saveEnvVar,
+      importEnvVars,
+      deleteEnvVar,
+      ackAlert,
+      ackAllAlerts,
+      clearAlerts,
+      refreshAlerts,
+      refreshIncidents,
+      refreshWebhooks,
+      clearWebhooks,
+    }),
+    [
+      route,
+      setRoute,
+      sidebarCollapsed,
+      commandPaletteOpen,
+      commandPaletteQuery,
+      openCommandPalette,
+      addServerModalOpen,
+      importConfigModalOpen,
+      loading,
+      streamConnected,
+      settings,
+      storage,
+      metrics,
+      metricsHistory,
+      servers,
+      groups,
+      remotes,
+      envVars,
+      alerts,
+      activities,
+      logs,
+      incidents,
+      webhooks,
+      apiReplayDraft,
+      detectedRuntimes,
+      selectedControlServerId,
+      updateSettings,
+      setUiZoom,
+      adjustUiZoom,
+      resetSettings,
+      refreshAll,
+      refreshRuntimes,
+      refreshLogs,
+      clearLogs,
+      saveServer,
+      batchConfigureServers,
+      updateServer,
+      deleteServer,
+      startServer,
+      stopServer,
+      forceStopServer,
+      restartServer,
+      checkServerHealth,
+      saveGroup,
+      deleteGroup,
+      groupAction,
+      saveRemote,
+      probeRemote,
+      deleteRemote,
+      saveEnvVar,
+      importEnvVars,
+      deleteEnvVar,
+      ackAlert,
+      ackAllAlerts,
+      clearAlerts,
+      refreshAlerts,
+      refreshIncidents,
+      refreshWebhooks,
+      clearWebhooks,
+    ]
   );
+
+  return <ServerHubContext.Provider value={value}>{children}</ServerHubContext.Provider>;
 }
 
 export function useServerHub() {

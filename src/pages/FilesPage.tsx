@@ -10,13 +10,15 @@ import {
   GitBranch,
   RefreshCw,
   Save,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { FileEntry } from '../shared/types';
 import { api } from '../lib/api';
 import { downloadTextFile, formatBytes, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { Dialog } from '../components/ui/DialogAndMenu';
-import { Button, Input } from '../components/ui/Primitives';
+import { Button, Input, ListRowsSkeleton, PanelSkeleton } from '../components/ui/Primitives';
 import { useToast } from '../components/ui/Toast';
 
 export function FilesPage() {
@@ -38,12 +40,16 @@ export function FilesPage() {
   const [draftContent, setDraftContent] = useState('');
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loadingDir, setLoadingDir] = useState(true);
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState<number>(100);
 
   const [newItemDialog, setNewItemDialog] = useState<'file' | 'folder' | null>(null);
   const [newItemName, setNewItemName] = useState('');
 
   const loadDirectory = useCallback(
     async (dirPath: string) => {
+      setLoadingDir(true);
       try {
         const res = await api.listFiles(dirPath);
         setRootPath(res.root);
@@ -51,6 +57,8 @@ export function FilesPage() {
         setEntries(res.entries);
       } catch (err) {
         pushToast('error', 'Cannot open directory', err instanceof Error ? err.message : undefined);
+      } finally {
+        setLoadingDir(false);
       }
     },
     [pushToast]
@@ -73,6 +81,7 @@ export function FilesPage() {
       loadDirectory(entry.relativePath);
       return;
     }
+    setLoadingFile(true);
     try {
       const file = await api.readFile(entry.relativePath);
       setSelectedFile(file);
@@ -80,6 +89,8 @@ export function FilesPage() {
       setEditing(false);
     } catch (err) {
       pushToast('error', 'Unable to preview file', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoadingFile(false);
     }
   };
 
@@ -162,7 +173,7 @@ export function FilesPage() {
           <button
             type="button"
             onClick={() => loadDirectory('.')}
-            className="text-accent hover:underline shrink-0 cursor-pointer"
+            className="apple-btn apple-btn-ghost px-1.5 py-0.5 rounded-md text-[var(--accent-text)] shrink-0 cursor-pointer"
           >
             workspace
           </button>
@@ -174,7 +185,7 @@ export function FilesPage() {
                 <button
                   type="button"
                   onClick={() => loadDirectory(pathUpTo)}
-                  className="text-primary hover:text-accent cursor-pointer"
+                  className="apple-btn apple-btn-ghost px-1.5 py-0.5 rounded-md text-primary hover:text-accent cursor-pointer"
                 >
                   {seg}
                 </button>
@@ -232,14 +243,18 @@ export function FilesPage() {
                   loadDirectory(segments.length > 1 ? segments.slice(0, -1).join('/') : '.');
                   void parent;
                 }}
-                className="text-accent hover:underline cursor-pointer"
+                className="apple-btn apple-btn-outline px-2 py-0.5 rounded-md text-[11px] text-[var(--accent-text)] cursor-pointer"
               >
                 Up one level
               </button>
             )}
           </div>
           <div className="divide-y divide-border-subtle overflow-y-auto flex-1">
-            {entries.length === 0 ? (
+            {loadingDir && entries.length === 0 ? (
+              <div className="px-3.5 py-2">
+                <ListRowsSkeleton rows={7} compact />
+              </div>
+            ) : entries.length === 0 ? (
               <div className="p-8 text-center text-[13px] text-muted">Empty directory.</div>
             ) : (
               entries.map((entry) => {
@@ -275,7 +290,11 @@ export function FilesPage() {
 
         {/* File Preview / Editor */}
         <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface overflow-hidden flex flex-col max-h-[620px]">
-          {!selectedFile ? (
+          {loadingFile ? (
+            <div className="p-4 flex-1">
+              <PanelSkeleton lines={9} heightClass="h-full min-h-[320px]" />
+            </div>
+          ) : !selectedFile ? (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
               <FileIcon className="w-6 h-6 text-muted mb-2.5" />
               <div className="text-[14px] font-medium text-primary">Select a file to inspect</div>
@@ -296,6 +315,39 @@ export function FilesPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
+                  {!selectedFile.isBinary && (
+                    <div className="apple-segment-group">
+                      <button
+                        type="button"
+                        aria-label="Zoom out file preview"
+                        title="Zoom out"
+                        disabled={previewZoom <= 75}
+                        onClick={() => setPreviewZoom((z) => Math.max(75, z - 15))}
+                        className="apple-btn apple-btn-ghost p-1 rounded-lg disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Reset file preview zoom"
+                        title="Reset zoom"
+                        onClick={() => setPreviewZoom(100)}
+                        className="apple-btn apple-btn-ghost px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[11px] cursor-pointer"
+                      >
+                        {previewZoom}%
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Zoom in file preview"
+                        title="Zoom in"
+                        disabled={previewZoom >= 160}
+                        onClick={() => setPreviewZoom((z) => Math.min(160, z + 15))}
+                        className="apple-btn apple-btn-ghost p-1 rounded-lg disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <Button
                     size="xs"
                     variant="ghost"
@@ -347,10 +399,20 @@ export function FilesPage() {
                   aria-label={`Edit ${selectedFile.relativePath}`}
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
-                  className="flex-1 w-full p-4 bg-app font-mono text-[13px] leading-6 text-primary focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 resize-none"
+                  style={{
+                    fontSize: `${(13 * previewZoom) / 100}px`,
+                    lineHeight: `${(24 * previewZoom) / 100}px`,
+                  }}
+                  className="flex-1 w-full p-4 bg-app font-mono text-primary focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 resize-none apple-surface-zoom"
                 />
               ) : (
-                <pre className="flex-1 overflow-auto p-4 bg-app font-mono text-[13px] leading-6 text-primary whitespace-pre">
+                <pre
+                  style={{
+                    fontSize: `${(13 * previewZoom) / 100}px`,
+                    lineHeight: `${(24 * previewZoom) / 100}px`,
+                  }}
+                  className="flex-1 overflow-auto p-4 bg-app font-mono text-primary whitespace-pre apple-surface-zoom"
+                >
                   {selectedFile.content || '(Empty file)'}
                 </pre>
               )}

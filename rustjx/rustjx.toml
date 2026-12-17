@@ -1,0 +1,15 @@
+[server]
+host = "127.0.0.1"
+port = 3000
+
+[render]
+# Keep dynamic/private dashboards and live server telemetry strictly runtime-rendered.
+# Never statically generate dashboards, credentials, environment secrets, or live logs.
+static_html = false
+static_routes = ["/about"]
+embed_assets = true
+dist_dir = "../dist"
+
+[security]
+require_auth_on_non_loopback = true
+max_log_buffer_lines = 2000

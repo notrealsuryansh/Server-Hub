@@ -1,8 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { FileEntry } from '../src/shared/types';
 
-export const WORKSPACE_ROOT = path.resolve(process.cwd());
+export const WORKSPACE_ROOT = process.env.SERVERHUB_WORKSPACE_ROOT
+  ? path.resolve(process.env.SERVERHUB_WORKSPACE_ROOT)
+  : process.env.SERVERHUB_SIDECAR === '1'
+    ? os.homedir()
+    : path.resolve(process.cwd());
 
 export function resolveSafeWorkspacePath(inputPath?: string): string {
   const target = !inputPath || inputPath === '.' ? WORKSPACE_ROOT : path.resolve(WORKSPACE_ROOT, inputPath);

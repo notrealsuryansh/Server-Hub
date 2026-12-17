@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -32,27 +32,27 @@ export function Button({
 }: ButtonProps) {
   const sizeClass =
     size === 'xs'
-      ? 'h-7 px-2.5 text-[12px] gap-1.5 rounded-md'
+      ? 'h-7 px-2.5 text-[12px] gap-1.5 rounded-lg'
       : size === 'sm'
-      ? 'h-8 px-3 text-[13px] gap-1.5 rounded-lg'
-      : 'h-9 px-4 text-[13px] gap-2 rounded-lg';
+      ? 'h-8 px-3 text-[13px] gap-1.5 rounded-xl'
+      : 'h-9 px-4 text-[13px] gap-2 rounded-xl';
 
   const variantClass =
     variant === 'primary'
-      ? 'bg-accent text-[var(--accent-contrast)] hover:brightness-110 active:brightness-95 border border-transparent'
+      ? 'apple-btn-primary'
       : variant === 'danger'
-      ? 'bg-error/12 text-error border border-error/30 hover:bg-error/20'
+      ? 'apple-btn-danger'
       : variant === 'outline'
-      ? 'bg-transparent text-primary border border-border-subtle hover:bg-hover hover:border-border-strong'
+      ? 'apple-btn-outline'
       : variant === 'ghost'
-      ? 'bg-transparent text-secondary border border-transparent hover:bg-hover hover:text-primary'
-      : 'bg-elevated text-primary border border-border-subtle hover:bg-hover hover:border-border-strong';
+      ? 'apple-btn-ghost'
+      : 'apple-btn-secondary';
 
   return (
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex items-center justify-center font-medium whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 disabled:pointer-events-none cursor-pointer ${sizeClass} ${variantClass} ${className}`}
+      className={`apple-btn inline-flex items-center justify-center font-medium whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 disabled:pointer-events-none cursor-pointer ${sizeClass} ${variantClass} ${className}`}
       {...props}
     >
       {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : icon ? <span className="shrink-0 flex items-center">{icon}</span> : null}
@@ -176,26 +176,143 @@ export function Select({
   className = '',
   ariaLabel,
 }: SelectProps) {
+  const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const toggleMenu = () => {
+    if (!open && rootRef.current) {
+      const rect = rootRef.current.getBoundingClientRect();
+      setAlignRight(rect.left > window.innerWidth * 0.55);
+      setOpenUp(window.innerHeight - rect.bottom < 220 && rect.top > 240);
+    }
+    setOpen((prev) => !prev);
+  };
+
+  const currentOption = options.find((opt) => opt.value === value) || options[0];
+
   return (
-    <div className={`flex flex-col gap-1.5 ${className}`}>
+    <div ref={rootRef} className={`flex flex-col gap-1.5 relative ${className}`}>
       {label && <span className="text-[13px] font-medium text-primary">{label}</span>}
       <div className="relative">
-        <select
-          aria-label={ariaLabel || label}
-          value={value}
+        <button
+          type="button"
+          role="combobox"
+          aria-expanded={open}
+          aria-haspopup="listbox"
+          aria-label={ariaLabel || label || 'Select option'}
           disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
-          className="h-9 w-full appearance-none rounded-lg bg-elevated border border-border-subtle pl-3 pr-8 text-[13px] text-primary transition-colors hover:border-border-strong focus:outline-none focus:border-accent disabled:opacity-50 cursor-pointer"
+          onClick={toggleMenu}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (!options.length) return;
+              const idx = Math.max(0, options.findIndex((o) => o.value === value));
+              const nextIdx =
+                e.key === 'ArrowDown'
+                  ? (idx + 1) % options.length
+                  : (idx - 1 + options.length) % options.length;
+              onChange(options[nextIdx].value);
+            }
+          }}
+          className="apple-select-trigger apple-btn h-9 w-full rounded-xl pl-3 pr-8 text-[13px] text-primary text-left flex items-center justify-between focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer"
         >
-          {options.map((opt) => (
-            <option key={opt.value} value={opt.value} className="bg-surface text-primary">
-              {opt.label}
-            </option>
-          ))}
-        </select>
-        <ChevronDown className="w-4 h-4 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <span className="truncate">{currentOption ? currentOption.label : 'Select...'}</span>
+          <ChevronDown
+            className={`w-4 h-4 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-150 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {open && (
+          <div
+            role="listbox"
+            aria-label={ariaLabel || label || 'Options'}
+            className={`apple-menu-surface apple-popover-zoom absolute ${
+              alignRight ? 'right-0' : 'left-0'
+            } ${
+              openUp ? 'bottom-full mb-1.5 origin-bottom' : 'top-full mt-1.5 origin-top'
+            } rounded-xl p-1.5 z-50 max-h-64 overflow-y-auto min-w-full w-max max-w-[280px] space-y-0.5`}
+          >
+            {options.map((opt, idx) => {
+              const selected = opt.value === value;
+              return (
+                <button
+                  key={`${opt.value}-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-selected={selected}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                  className={`apple-menu-item w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-[13px] text-left whitespace-nowrap cursor-pointer ${
+                    selected ? 'text-primary font-medium' : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {selected && <Check className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+export interface CheckboxProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+}
+
+export function Checkbox({ checked, onChange, label, disabled = false, ariaLabel }: CheckboxProps) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={ariaLabel || label || 'Checkbox'}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="inline-flex items-center gap-2 text-[13px] text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer"
+    >
+      <span
+        className={`apple-checkbox w-4 h-4 rounded-[5px] flex items-center justify-center border shrink-0 ${
+          checked
+            ? 'bg-[var(--accent-fill)] border-transparent text-[var(--accent-contrast)] shadow-sm'
+            : 'bg-elevated border-border-strong text-transparent hover:border-secondary'
+        }`}
+      >
+        <Check className="w-3 h-3 stroke-[2.6]" />
+      </span>
+      {label && <span>{label}</span>}
+    </button>
   );
 }
 
@@ -216,46 +333,15 @@ export function Switch({ checked, onChange, disabled = false, label, ariaLabel }
       aria-label={ariaLabel || label || 'Toggle switch'}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
-        checked ? 'bg-accent border-accent' : 'bg-elevated border-border-strong'
+      className={`relative inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
+        checked ? 'bg-[var(--accent-fill)] border-transparent shadow-sm' : 'bg-elevated border-border-strong'
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-          checked ? 'translate-x-[18px]' : 'translate-x-[2px]'
+        className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+          checked ? 'translate-x-[20px]' : 'translate-x-[2px]'
         }`}
       />
-    </button>
-  );
-}
-
-export interface CheckboxProps {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label?: string;
-  disabled?: boolean;
-}
-
-export function Checkbox({ checked, onChange, label, disabled }: CheckboxProps) {
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className="inline-flex items-center gap-2 text-[13px] text-primary disabled:opacity-50 cursor-pointer"
-    >
-      <span
-        className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
-          checked
-            ? 'bg-accent border-accent text-[var(--accent-contrast)]'
-            : 'bg-elevated border-border-strong hover:border-secondary'
-        }`}
-      >
-        {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
-      </span>
-      {label && <span>{label}</span>}
     </button>
   );
 }
@@ -280,18 +366,17 @@ export function Tabs({
 }) {
   if (variant === 'segmented') {
     return (
-      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-surface border border-border-subtle">
+      <div className="apple-segment-group">
         {tabs.map((tab) => {
           const active = tab.id === activeId;
           return (
             <button
               key={tab.id}
               type="button"
+              data-active={active}
               onClick={() => onChange(tab.id)}
-              className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                active
-                  ? 'bg-elevated text-primary border border-border-subtle'
-                  : 'text-secondary hover:text-primary border border-transparent'
+              className={`apple-segment-item inline-flex items-center gap-1.5 h-7 px-3 text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                active ? 'text-primary' : 'text-secondary hover:text-primary'
               }`}
             >
               {tab.icon}
@@ -315,10 +400,10 @@ export function Tabs({
             key={tab.id}
             type="button"
             onClick={() => onChange(tab.id)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+            className={`apple-btn inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium whitespace-nowrap shrink-0 border-b-2 rounded-t-lg cursor-pointer ${
               active
-                ? 'border-accent text-primary'
-                : 'border-transparent text-secondary hover:text-primary'
+                ? 'border-accent text-primary bg-elevated/35'
+                : 'border-transparent text-secondary hover:text-primary hover:bg-hover/40'
             }`}
           >
             {tab.icon}
@@ -413,7 +498,85 @@ export function EmptyState({
 }
 
 export function Skeleton({ className = 'h-4 w-full' }: { className?: string }) {
-  return <div aria-busy="true" className={`rounded-md bg-elevated/80 border border-border-subtle/50 ${className}`} />;
+  return (
+    <div
+      aria-hidden="true"
+      className={`skeleton-shimmer rounded-md bg-elevated/85 border border-border-subtle/50 ${className}`}
+    />
+  );
+}
+
+export function StatCardsSkeleton({
+  count = 4,
+  columnsClassName = 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4',
+}: {
+  count?: number;
+  columnsClassName?: string;
+}) {
+  return (
+    <div aria-busy="true" aria-label="Loading summary metrics" className={`grid gap-3.5 ${columnsClassName}`}>
+      {Array.from({ length: count }).map((_, idx) => (
+        <div key={idx} className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-3 w-20" />
+            <Skeleton className="h-4 w-4 rounded-md" />
+          </div>
+          <Skeleton className="h-7 w-24" />
+          <Skeleton className="h-3 w-32" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ListRowsSkeleton({
+  rows = 5,
+  compact = false,
+}: {
+  rows?: number;
+  compact?: boolean;
+}) {
+  const widths = ['w-3/5', 'w-2/3', 'w-1/2', 'w-4/5', 'w-3/4'];
+  return (
+    <div aria-busy="true" aria-label="Loading list" className="divide-y divide-border-subtle">
+      {Array.from({ length: rows }).map((_, idx) => (
+        <div key={idx} className={`flex items-center justify-between gap-3 ${compact ? 'py-2' : 'py-3'}`}>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Skeleton className={`h-3.5 ${widths[idx % widths.length]}`} />
+            <Skeleton className="h-2.5 w-2/5" />
+          </div>
+          <Skeleton className="h-3.5 w-14 shrink-0" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function PanelSkeleton({
+  lines = 5,
+  heightClass = 'min-h-[210px]',
+}: {
+  lines?: number;
+  heightClass?: string;
+}) {
+  const widths = ['w-4/5', 'w-3/5', 'w-11/12', 'w-2/3', 'w-3/4'];
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading panel"
+      className={`rounded-xl border border-border-subtle bg-surface p-4 flex flex-col justify-between gap-3 ${heightClass}`}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-4 w-36" />
+        <Skeleton className="h-3.5 w-20" />
+      </div>
+      <div className="space-y-2.5 flex-1 flex flex-col justify-center">
+        {Array.from({ length: lines }).map((_, idx) => (
+          <Skeleton key={idx} className={`h-3 ${widths[idx % widths.length]}`} />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function SettingsRow({

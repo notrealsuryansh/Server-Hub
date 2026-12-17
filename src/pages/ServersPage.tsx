@@ -1,9 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Copy,
+  Download,
   Edit3,
   ExternalLink,
   FolderOpen,
+  GitBranch,
+  GitCommitHorizontal,
   HeartPulse,
   LayoutGrid,
   List,
@@ -11,6 +15,8 @@ import {
   OctagonX,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   RotateCw,
   Server,
   Square,
@@ -19,7 +25,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ManagedServer } from '../shared/types';
+import type {
+  GitCommit,
+  GitStatusResult,
+  IncidentEvent,
+  ManagedServer,
+  ServerRepoLink,
+} from '../shared/types';
+import { api } from '../lib/api';
 import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { ServerFormDialog } from '../components/modals/ServerModals';
@@ -29,6 +42,7 @@ import {
   Button,
   EmptyState,
   FilterBar,
+  ListRowsSkeleton,
   SearchField,
   Select,
   StatusIndicator,
@@ -40,6 +54,7 @@ import { useToast } from '../components/ui/Toast';
 
 export function ServersPage() {
   const {
+    loading,
     servers,
     groups,
     logs,
@@ -64,8 +79,24 @@ export function ServersPage() {
   const [runtimeFilter, setRuntimeFilter] = useState('all');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'overview' | 'env' | 'logs'>('overview');
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'env' | 'logs' | 'repo'>('overview');
   const [editingServer, setEditingServer] = useState<ManagedServer | null>(null);
+  const [logCommitFilter, setLogCommitFilter] = useState<string>('all');
+  const [repoLoading, setRepoLoading] = useState(false);
+  const [repoBusy, setRepoBusy] = useState(false);
+  const [repoData, setRepoData] = useState<{
+    link: ServerRepoLink | null;
+    head: {
+      isRepo: boolean;
+      repoPath: string | null;
+      branch: string | null;
+      commitHash: string | null;
+      shortHash: string | null;
+    };
+    status: GitStatusResult | null;
+    commits: GitCommit[];
+    incidents: IncidentEvent[];
+  } | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -90,10 +121,41 @@ export function ServersPage() {
     [selectedId, servers]
   );
 
+  const loadRepoLink = useCallback(async (serverId: string) => {
+    setRepoLoading(true);
+    try {
+      const data = await api.getServerRepoLink(serverId);
+      setRepoData(data);
+    } catch {
+      setRepoData(null);
+    } finally {
+      setRepoLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setLogCommitFilter('all');
+    if (selectedServer) {
+      void loadRepoLink(selectedServer.id);
+    } else {
+      setRepoData(null);
+    }
+  }, [loadRepoLink, selectedServer]);
+
   const selectedLogs = useMemo(
-    () => (selectedServer ? logs.filter((l) => l.serverId === selectedServer.id).slice(-50) : []),
+    () => (selectedServer ? logs.filter((l) => l.serverId === selectedServer.id).slice(-80) : []),
     [logs, selectedServer]
   );
+
+  const logCommitOptions = useMemo(() => {
+    const unique = Array.from(new Set(selectedLogs.map((l) => l.commitHash).filter(Boolean))) as string[];
+    return unique;
+  }, [selectedLogs]);
+
+  const filteredSelectedLogs = useMemo(() => {
+    if (logCommitFilter === 'all') return selectedLogs;
+    return selectedLogs.filter((l) => l.commitHash === logCommitFilter);
+  }, [logCommitFilter, selectedLogs]);
 
   const selectedEnvs = useMemo(
     () => (selectedServer ? envVars.filter((v) => v.scope === selectedServer.id) : []),
@@ -103,6 +165,71 @@ export function ServersPage() {
   const copyText = (text: string, label: string) => {
     navigator.clipboard?.writeText(text);
     pushToast('info', `${label} copied`);
+  };
+
+  const handleToggleRestartOnPull = async (enabled: boolean) => {
+    if (!selectedServer || !repoData?.head.repoPath) return;
+    setRepoBusy(true);
+    try {
+      await api.saveServerRepoLink(selectedServer.id, {
+        repoPath: repoData.head.repoPath,
+        restartOnPull: enabled,
+      });
+      await loadRepoLink(selectedServer.id);
+      pushToast('success', enabled ? 'Restart on Pull enabled' : 'Restart on Pull disabled');
+    } catch (err) {
+      pushToast('error', 'Failed to update repository policy', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRepoBusy(false);
+    }
+  };
+
+  const handleQuickFetch = async () => {
+    if (!selectedServer || !repoData?.head.repoPath) return;
+    setRepoBusy(true);
+    try {
+      await api.fetchGitRepo(repoData.head.repoPath);
+      await loadRepoLink(selectedServer.id);
+      pushToast('success', 'Fetched remote changes');
+    } catch (err) {
+      pushToast('error', 'Fetch failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRepoBusy(false);
+    }
+  };
+
+  const handleQuickPull = async () => {
+    if (!selectedServer || !repoData?.head.repoPath) return;
+    setRepoBusy(true);
+    try {
+      const res = await api.pullGitRepo(repoData.head.repoPath);
+      await loadRepoLink(selectedServer.id);
+      pushToast(
+        'success',
+        res.updated ? `Pulled ${res.newCommit.slice(0, 7)}` : 'Already up to date',
+        res.restartedServerIds.length > 0
+          ? `Restarted ${res.restartedServerIds.length} linked server(s)`
+          : undefined
+      );
+    } catch (err) {
+      pushToast('error', 'Pull failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRepoBusy(false);
+    }
+  };
+
+  const handleRollback = async (commitHash: string, mode: 'checkout' | 'revert') => {
+    if (!selectedServer || !repoData?.head.repoPath) return;
+    setRepoBusy(true);
+    try {
+      await api.rollbackGitVersion(repoData.head.repoPath, commitHash, mode);
+      await loadRepoLink(selectedServer.id);
+      pushToast('success', mode === 'revert' ? `Reverted ${commitHash.slice(0, 7)}` : `Checked out ${commitHash.slice(0, 7)}`);
+    } catch (err) {
+      pushToast('error', 'Rollback failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setRepoBusy(false);
+    }
   };
 
   const columns: Column<ManagedServer>[] = [
@@ -133,7 +260,7 @@ export function ServersPage() {
       header: 'Port',
       sortable: true,
       sortValue: (s) => s.port || 0,
-      render: (s) => <span className="font-mono tabular-nums text-secondary">{s.port || '—'}</span>,
+      render: (s) => <span className="font-mono tabular-nums text-secondary whitespace-nowrap">{s.port || '—'}</span>,
     },
     {
       key: 'status',
@@ -149,7 +276,7 @@ export function ServersPage() {
       sortable: true,
       sortValue: (s) => s.cpuPercent,
       render: (s) => (
-        <span className="font-mono tabular-nums text-secondary">
+        <span className="font-mono tabular-nums text-secondary whitespace-nowrap">
           {s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : '—'}
         </span>
       ),
@@ -161,7 +288,7 @@ export function ServersPage() {
       sortable: true,
       sortValue: (s) => s.ramMb,
       render: (s) => (
-        <span className="font-mono tabular-nums text-secondary">
+        <span className="font-mono tabular-nums text-secondary whitespace-nowrap">
           {s.status === 'running' ? formatMb(s.ramMb) : '—'}
         </span>
       ),
@@ -173,7 +300,7 @@ export function ServersPage() {
       sortable: true,
       sortValue: (s) => s.uptimeSeconds,
       render: (s) => (
-        <span className="font-mono tabular-nums text-secondary">
+        <span className="font-mono tabular-nums text-secondary whitespace-nowrap">
           {s.status === 'running' ? formatDuration(s.uptimeSeconds) : '—'}
         </span>
       ),
@@ -295,13 +422,14 @@ export function ServersPage() {
               placeholder="Filter servers..."
               className="w-56"
             />
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-surface border border-border-subtle">
+            <div className="apple-segment-group">
               <button
                 type="button"
                 aria-label="Table view"
+                data-active={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
-                className={`p-1.5 rounded-md cursor-pointer ${
-                  viewMode === 'table' ? 'bg-elevated text-primary' : 'text-muted hover:text-primary'
+                className={`apple-segment-item p-1.5 cursor-pointer ${
+                  viewMode === 'table' ? 'text-primary' : 'text-muted hover:text-primary'
                 }`}
               >
                 <List className="w-4 h-4" />
@@ -309,9 +437,10 @@ export function ServersPage() {
               <button
                 type="button"
                 aria-label="Grid view"
+                data-active={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}
-                className={`p-1.5 rounded-md cursor-pointer ${
-                  viewMode === 'grid' ? 'bg-elevated text-primary' : 'text-muted hover:text-primary'
+                className={`apple-segment-item p-1.5 cursor-pointer ${
+                  viewMode === 'grid' ? 'text-primary' : 'text-muted hover:text-primary'
                 }`}
               >
                 <LayoutGrid className="w-4 h-4" />
@@ -321,7 +450,14 @@ export function ServersPage() {
         </FilterBar>
       )}
 
-      {servers.length === 0 ? (
+      {loading && servers.length === 0 ? (
+        <DataTable
+          data={[]}
+          columns={columns}
+          rowKey={(s) => s.id}
+          loading={true}
+        />
+      ) : servers.length === 0 ? (
         <EmptyState
           icon={<Server className="w-5 h-5" />}
           title="No configured servers"
@@ -348,7 +484,7 @@ export function ServersPage() {
       ) : viewMode === 'table' ? (
         <DataTable
           data={filtered}
-          columns={columns}
+          columns={selectedServer ? columns.filter((c) => c.key !== 'uptime') : columns}
           rowKey={(s) => s.id}
           selectedKey={selectedId}
           onRowClick={(s) => setSelectedId(s.id)}
@@ -429,7 +565,11 @@ export function ServersPage() {
   );
 
   const inspector = selectedServer && (
-    <div className="rounded-xl border border-border-subtle bg-surface flex flex-col h-full overflow-hidden">
+    <div
+      role="region"
+      aria-label="Server inspector"
+      className="rounded-xl border border-border-subtle bg-surface flex flex-col h-full overflow-hidden"
+    >
       <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-border-subtle">
         <div className="flex items-center gap-2.5 min-w-0">
           <RuntimeIcon runtime={selectedServer.runtime} />
@@ -445,7 +585,7 @@ export function ServersPage() {
           type="button"
           onClick={() => setSelectedId(null)}
           aria-label="Close inspector"
-          className="p-1 rounded-md text-muted hover:text-primary hover:bg-hover cursor-pointer"
+          className="apple-btn apple-btn-ghost p-1.5 rounded-lg text-muted hover:text-primary cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -457,7 +597,8 @@ export function ServersPage() {
           onChange={(id) => setInspectorTab(id as typeof inspectorTab)}
           tabs={[
             { id: 'overview', label: 'Overview' },
-            { id: 'env', label: 'Environment', count: selectedEnvs.length },
+            { id: 'repo', label: 'Repository' },
+            { id: 'env', label: 'Env', count: selectedEnvs.length },
             { id: 'logs', label: 'Logs', count: selectedLogs.length },
           ]}
         />
@@ -634,19 +775,235 @@ export function ServersPage() {
           </div>
         )}
 
+        {inspectorTab === 'repo' && (
+          <div className="space-y-4">
+            {repoLoading ? (
+              <div className="rounded-lg border border-border-subtle px-3.5 py-2">
+                <ListRowsSkeleton rows={4} compact />
+              </div>
+            ) : !repoData?.head.isRepo || !repoData.head.repoPath ? (
+              <div className="rounded-lg border border-dashed border-border-subtle p-5 text-center space-y-3">
+                <GitBranch className="w-5 h-5 text-muted mx-auto" />
+                <div className="text-[13px] font-medium text-primary">No Git repository detected</div>
+                <p className="text-[12px] text-secondary">
+                  Working directory <span className="font-mono">{selectedServer.cwd}</span> is not inside a Git repository.
+                </p>
+                <Button size="xs" variant="secondary" onClick={() => setRoute('git')}>
+                  Open Git Manager
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="rounded-lg border border-border-subtle bg-elevated/35 p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[12px] text-secondary">Linked Repository</div>
+                      <div className="font-mono text-[12px] text-primary truncate mt-0.5">
+                        {repoData.head.repoPath}
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void loadRepoLink(selectedServer.id)}
+                      title="Refresh Git info"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-elevated border border-border-subtle font-mono text-primary">
+                      <GitBranch className="w-3 h-3 text-accent" />
+                      {repoData.head.branch || 'HEAD'}
+                    </span>
+                    {repoData.head.shortHash && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-elevated border border-border-subtle font-mono text-secondary">
+                        <GitCommitHorizontal className="w-3 h-3 text-muted" />
+                        {repoData.head.shortHash}
+                      </span>
+                    )}
+                    <span className="font-mono text-muted">
+                      {repoData.status ? `${repoData.status.changes.length} changed` : 'clean'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      icon={<Download className="w-3.5 h-3.5" />}
+                      loading={repoBusy}
+                      onClick={handleQuickFetch}
+                    >
+                      Fetch
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      loading={repoBusy}
+                      onClick={handleQuickPull}
+                    >
+                      Pull
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => setRoute('git')}
+                    >
+                      Open Git Manager
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border-subtle px-3.5 py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-primary">Restart on Pull</div>
+                    <div className="text-[12px] text-secondary">
+                      Automatically restart this server whenever pulling updates this branch.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={Boolean(repoData.link?.restartOnPull)}
+                    onChange={(v) => void handleToggleRestartOnPull(v)}
+                    ariaLabel="Toggle restart on pull"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-semibold text-primary">
+                      Crash vs Commit Comparison
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRoute('doctor')}
+                      className="apple-btn apple-btn-ghost px-2 py-0.5 rounded-md text-[12px] text-[var(--accent-text)] cursor-pointer"
+                    >
+                      Open Incident Timeline
+                    </button>
+                  </div>
+                  {repoData.incidents.length === 0 ? (
+                    <div className="rounded-lg border border-border-subtle px-3 py-2.5 text-[12px] text-secondary">
+                      No recent crash incidents recorded for this server.
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle">
+                      {repoData.incidents.slice(0, 4).map((inc) => {
+                        const sameHead = Boolean(inc.commitHash && inc.commitHash === repoData.head.shortHash);
+                        return (
+                          <div key={inc.id} className="px-3 py-2 space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[12px]">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-primary truncate">
+                                <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" />
+                                <span className="truncate">{inc.title}</span>
+                              </span>
+                              <span className="font-mono text-[11px] text-muted shrink-0">
+                                {inc.commitHash || 'no commit'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-secondary">
+                              {inc.commitHash
+                                ? sameHead
+                                  ? `Occurred on current HEAD (${inc.commitHash})`
+                                  : `Occurred on ${inc.commitHash} (HEAD is now ${repoData.head.shortHash || 'unknown'})`
+                                : 'No commit hash captured on event'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[13px] font-semibold text-primary">
+                    Version Rollback
+                  </div>
+                  {repoData.commits.length === 0 ? (
+                    <div className="rounded-lg border border-border-subtle px-3 py-2.5 text-[12px] text-secondary">
+                      No commits found in repository history.
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle max-h-60 overflow-y-auto">
+                      {repoData.commits.slice(0, 8).map((c) => {
+                        const isHead = c.shortHash === repoData.head.shortHash;
+                        return (
+                          <div key={c.hash} className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[12px] text-primary truncate">{c.subject}</div>
+                              <div className="text-[11px] font-mono text-muted">
+                                {c.shortHash}
+                                {isHead ? ' (HEAD)' : ''}
+                              </div>
+                            </div>
+                            {!isHead && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  loading={repoBusy}
+                                  onClick={() => void handleRollback(c.hash, 'checkout')}
+                                  title="Checkout detached commit"
+                                >
+                                  Checkout
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  icon={<RotateCcw className="w-3 h-3" />}
+                                  loading={repoBusy}
+                                  onClick={() => void handleRollback(c.hash, 'revert')}
+                                  title="Revert commit safely"
+                                >
+                                  Revert
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {inspectorTab === 'logs' && (
           <div className="space-y-2">
-            {selectedLogs.length === 0 ? (
+            {logCommitOptions.length > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] text-secondary">Filter by commit</span>
+                <Select
+                  ariaLabel="Filter server logs by commit"
+                  className="w-40"
+                  value={logCommitFilter}
+                  onChange={setLogCommitFilter}
+                  options={[
+                    { value: 'all', label: 'All commits' },
+                    ...logCommitOptions.map((hash) => ({ value: hash, label: hash })),
+                  ]}
+                />
+              </div>
+            )}
+            {filteredSelectedLogs.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border-subtle p-6 text-center text-[13px] text-muted">
                 No logs recorded for this server yet.
               </div>
             ) : (
               <div className="rounded-lg border border-border-subtle bg-app p-2.5 font-mono text-[12px] space-y-1 max-h-80 overflow-y-auto">
-                {selectedLogs.map((l) => (
+                {filteredSelectedLogs.map((l) => (
                   <div key={l.id} className="flex gap-2">
                     <span className="text-muted shrink-0">
                       {formatTimestamp(l.timestamp, settings.logs.timestampFormat)}
                     </span>
+                    {l.commitHash && (
+                      <span className="text-[11px] px-1 rounded bg-elevated text-secondary shrink-0">
+                        {l.commitHash}
+                      </span>
+                    )}
                     <span
                       className={
                         l.level === 'ERROR'
@@ -697,7 +1054,7 @@ export function ServersPage() {
       </div>
 
       {selectedServer ? (
-        <ResizableSplit left={mainContent} right={inspector} initialRightWidth={390} />
+        <ResizableSplit left={mainContent} right={inspector} initialRightWidth={375} />
       ) : (
         mainContent
       )}

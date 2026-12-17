@@ -7,6 +7,9 @@ export type RouteId =
   | 'processes'
   | 'ports'
   | 'files'
+  | 'git'
+  | 'doctor'
+  | 'api-client'
   | 'terminal'
   | 'remote'
   | 'environments'
@@ -94,6 +97,8 @@ export interface LogEntry {
   level: LogLevel;
   message: string;
   source: 'server' | 'system';
+  commitHash?: string | null;
+  branch?: string | null;
 }
 
 export interface HostMetricsSnapshot {
@@ -220,6 +225,7 @@ export interface AppSettings {
     accentColor: string;
     density: DensityMode;
     fontSize: number;
+    zoomPercent: number;
     monoFont: MonoFontChoice;
     sidebarWidth: 'compact' | 'default' | 'wide';
     reducedMotion: boolean;
@@ -304,6 +310,27 @@ export interface AppSettings {
     ollamaModel: string;
     webhookUrl: string;
   };
+  developerMode: {
+    enabled: boolean;
+    preferNativeTauriBridge: boolean;
+    showIpcDiagnostics: boolean;
+    verboseBridgeLogging: boolean;
+  };
+  git: {
+    defaultBranchName: string;
+    defaultAuthorName: string;
+    defaultAuthorEmail: string;
+    autoFetchMinutes: number;
+    stampLogsWithCommit: boolean;
+    preCommitCommand: string;
+  };
+  apiClient: {
+    timeoutMs: number;
+    maxResponseBytes: number;
+    followRedirects: boolean;
+    saveHistory: boolean;
+    redactSecretsInHistory: boolean;
+  };
 }
 
 export interface StorageStats {
@@ -315,6 +342,9 @@ export interface StorageStats {
   envCount: number;
   alertsCount: number;
   metricsPointsCount: number;
+  incidentsCount: number;
+  apiCollectionsCount: number;
+  webhooksCount: number;
 }
 
 export interface McpPermissions {
@@ -353,3 +383,238 @@ export interface McpLogEntry {
   summary: string;
 }
 
+// Git Manager Types
+export interface GitRepoSummary {
+  relativePath: string;
+  name: string;
+  branch: string;
+  commitHash: string;
+  shortHash: string;
+  dirtyCount: number;
+  ahead: number;
+  behind: number;
+  remoteUrl: string | null;
+  linkedServerIds: string[];
+}
+
+export interface GitFileChange {
+  path: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+}
+
+export interface GitStatusResult {
+  repoPath: string;
+  branch: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  commitHash: string;
+  shortHash: string;
+  commitMessage: string;
+  changes: GitFileChange[];
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  conflictedCount: number;
+}
+
+export interface GitBranch {
+  name: string;
+  isCurrent: boolean;
+  isRemote: boolean;
+  commitHash: string;
+  subject: string;
+  upstream: string | null;
+}
+
+export interface GitCommit {
+  hash: string;
+  shortHash: string;
+  authorName: string;
+  authorEmail: string;
+  date: string;
+  subject: string;
+  refs: string[];
+}
+
+export interface GitStashEntry {
+  index: number;
+  ref: string;
+  branch: string;
+  message: string;
+  date: string;
+}
+
+export interface GitWorktree {
+  path: string;
+  relativePath: string;
+  branch: string;
+  commitHash: string;
+  isMain: boolean;
+  bare: boolean;
+  linkedServerId: string | null;
+  linkedServerPort: number | null;
+}
+
+export interface GitTag {
+  name: string;
+  commitHash: string;
+  date: string;
+  subject: string;
+}
+
+export interface GitRemote {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+}
+
+export interface GitBlameLine {
+  lineNumber: number;
+  commitHash: string;
+  author: string;
+  date: string;
+  content: string;
+}
+
+export interface ServerRepoLink {
+  serverId: string;
+  repoPath: string;
+  restartOnPull: boolean;
+  lastPulledCommit: string | null;
+  updatedAt: string;
+}
+
+// Server Doctor & Incident Timeline Types
+export type DoctorSeverity = 'ok' | 'info' | 'warning' | 'critical';
+
+export interface DoctorFixAction {
+  id: string;
+  label: string;
+  actionType: 'assign-free-port' | 'restart-server' | 'create-dir' | 'navigate';
+  targetId?: string;
+  targetRoute?: RouteId;
+  suggestedValue?: string | number;
+}
+
+export interface DoctorCheckItem {
+  id: string;
+  category: 'runtime' | 'dependencies' | 'ports' | 'environment' | 'process' | 'git';
+  severity: DoctorSeverity;
+  serverId: string | null;
+  serverName: string | null;
+  title: string;
+  detail: string;
+  recommendation: string;
+  fixAction: DoctorFixAction | null;
+}
+
+export interface DoctorReport {
+  scannedAt: string;
+  score: number;
+  summary: {
+    critical: number;
+    warning: number;
+    info: number;
+    ok: number;
+  };
+  checks: DoctorCheckItem[];
+}
+
+export interface IncidentEvent {
+  id: string;
+  serverId: string | null;
+  serverName: string;
+  severity: AlertSeverity;
+  type: 'crash' | 'launch-error' | 'high-cpu' | 'high-ram' | 'http-error' | 'restart' | 'manual';
+  title: string;
+  summary: string;
+  exitCode: number | null;
+  commitHash: string | null;
+  branch: string | null;
+  cpuPercent: number | null;
+  ramMb: number | null;
+  logExcerpt: string[];
+  createdAt: string;
+  resolved: boolean;
+}
+
+// API Client & Webhook Inspector Types
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
+
+export interface ApiKeyValueRow {
+  id: string;
+  key: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface ApiAuthConfig {
+  type: 'none' | 'bearer' | 'basic' | 'apikey';
+  bearerToken?: string;
+  basicUsername?: string;
+  basicPassword?: string;
+  apiKeyName?: string;
+  apiKeyValue?: string;
+  apiKeyIn?: 'header' | 'query';
+}
+
+export interface ApiRequestDraft {
+  name: string;
+  method: HttpMethod;
+  url: string;
+  params: ApiKeyValueRow[];
+  headers: ApiKeyValueRow[];
+  bodyMode: 'none' | 'json' | 'raw' | 'form';
+  bodyText: string;
+  auth: ApiAuthConfig;
+  envScope: string;
+}
+
+export interface ApiCollectionItem extends ApiRequestDraft {
+  id: string;
+  folder: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiResponseData {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  latencyMs: number;
+  sizeBytes: number;
+  headers: Record<string, string>;
+  body: string;
+  isJson: boolean;
+  resolvedUrl: string;
+}
+
+export interface ApiHistoryEntry {
+  id: string;
+  method: HttpMethod;
+  url: string;
+  status: number;
+  latencyMs: number;
+  sizeBytes: number;
+  requestSnapshot: ApiRequestDraft;
+  createdAt: string;
+}
+
+export interface WebhookEvent {
+  id: string;
+  channel: string;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  query: Record<string, string>;
+  body: string;
+  contentType: string;
+  remoteIp: string;
+  receivedAt: string;
+}

@@ -31,7 +31,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -40,7 +40,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidth} rounded-2xl border border-border-subtle bg-surface liquid-glass-panel shadow-2xl overflow-hidden flex flex-col max-h-[88vh]`}
+        className={`w-full ${maxWidth} rounded-2xl border border-border-subtle bg-surface liquid-glass-panel shadow-2xl overflow-hidden flex flex-col max-h-[88vh] apple-modal-zoom`}
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-border-subtle">
           <div>
@@ -51,7 +51,7 @@ export function Dialog({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1.5 rounded-lg text-muted hover:text-primary hover:bg-hover transition-colors cursor-pointer"
+            className="apple-btn apple-btn-ghost p-1.5 rounded-lg text-muted hover:text-primary cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -117,14 +117,14 @@ export function ContextMenu({
           e.stopPropagation();
           setOpen((o) => !o);
         }}
-        className="inline-flex items-center justify-center h-7 px-2.5 text-[12px] rounded-md bg-transparent text-secondary border border-transparent hover:bg-hover hover:text-primary transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent cursor-pointer"
+        className="apple-btn apple-btn-ghost inline-flex items-center justify-center h-7 px-2.5 text-[12px] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent cursor-pointer"
       >
         {triggerIcon}
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-full mt-1 w-44 rounded-xl border border-border-subtle bg-elevated liquid-glass-panel shadow-xl py-1 z-50"
+          className="apple-menu-surface apple-popover-zoom origin-top-right absolute right-0 top-full mt-1.5 w-48 rounded-xl p-1 z-50"
         >
           {items.map((item) => (
             <button
@@ -136,10 +136,10 @@ export function ContextMenu({
                 setOpen(false);
                 item.onClick();
               }}
-              className={`w-full flex items-center gap-2 px-3 py-1.5 text-[13px] text-left transition-colors disabled:opacity-40 cursor-pointer ${
+              className={`apple-menu-item w-full flex items-center gap-2 px-2.5 py-1.5 text-[13px] text-left disabled:opacity-40 cursor-pointer ${
                 item.danger
-                  ? 'text-error hover:bg-error/12'
-                  : 'text-primary hover:bg-hover'
+                  ? 'text-error hover:bg-error/14'
+                  : 'text-primary'
               }`}
             >
               {item.icon && <span className="shrink-0">{item.icon}</span>}

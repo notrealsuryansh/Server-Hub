@@ -14,13 +14,16 @@ import {
 } from 'lucide-react';
 import type { McpConfig, McpLogEntry, McpPermissions, McpToolSummary } from '../shared/types';
 import { api } from '../lib/api';
+import { getApiOrigin } from '../lib/apiBase';
 import { formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import {
   Button,
+  PanelSkeleton,
   SearchField,
   SettingsRow,
+  StatCardsSkeleton,
   StatusIndicator,
   Switch,
   Tabs,
@@ -87,7 +90,7 @@ export function McpPage() {
     loadInfo();
   }, [loadInfo]);
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000';
+  const origin = getApiOrigin();
   const httpEndpoint = `${origin}/api/mcp`;
   const sseEndpoint = `${origin}/api/mcp/sse`;
 
@@ -315,56 +318,60 @@ export function McpPage() {
       </div>
 
       {/* Operational Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Gateway Status</span>
-            <Blocks className="w-4 h-4 text-accent" />
+      {loading && !config ? (
+        <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Gateway Status</span>
+              <Blocks className="w-4 h-4 text-accent" />
+            </div>
+            <StatusIndicator
+              status={config?.enabled ? 'online' : 'stopped'}
+              label={config?.enabled ? 'Listening (HTTP + SSE)' : 'Disabled'}
+            />
+            <div className="text-[12px] font-mono text-muted mt-1.5 truncate">/api/mcp</div>
           </div>
-          <StatusIndicator
-            status={config?.enabled ? 'online' : 'stopped'}
-            label={config?.enabled ? 'Listening (HTTP + SSE)' : 'Disabled'}
-          />
-          <div className="text-[12px] font-mono text-muted mt-1.5 truncate">/api/mcp</div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>MCP Capabilities</span>
-            <TerminalIcon className="w-4 h-4 text-sky-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>MCP Capabilities</span>
+              <TerminalIcon className="w-4 h-4 text-sky-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {tools.length} tools
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono">
+              {resources.length} resources, {prompts.length} prompts
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {tools.length} tools
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono">
-            {resources.length} resources, {prompts.length} prompts
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Authentication</span>
-            <KeyRound className="w-4 h-4 text-amber-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Authentication</span>
+              <KeyRound className="w-4 h-4 text-amber-400" />
+            </div>
+            <div className="text-[18px] font-semibold text-primary">
+              {config?.requireAuth ? 'Bearer Token' : 'Open Local'}
+            </div>
+            <div className="text-[12px] text-muted mt-1">
+              {config?.requireAuth ? 'Constant-time token verification' : 'Auth check bypassed'}
+            </div>
           </div>
-          <div className="text-[18px] font-semibold text-primary">
-            {config?.requireAuth ? 'Bearer Token' : 'Open Local'}
-          </div>
-          <div className="text-[12px] text-muted mt-1">
-            {config?.requireAuth ? 'Constant-time token verification' : 'Auth check bypassed'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>AI Activity</span>
-            <Shield className="w-4 h-4 text-emerald-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>AI Activity</span>
+              <Shield className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {logs.length}
+            </div>
+            <div className="text-[12px] text-muted mt-1">Logged MCP JSON-RPC calls</div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {logs.length}
-          </div>
-          <div className="text-[12px] text-muted mt-1">Logged MCP JSON-RPC calls</div>
         </div>
-      </div>
+      )}
 
       <Tabs
         activeId={tab}
@@ -377,7 +384,18 @@ export function McpPage() {
         ]}
       />
 
-      {tab === 'setup' && (
+      {tab === 'setup' && loading && !config && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-5">
+            <PanelSkeleton lines={6} heightClass="min-h-[320px]" />
+          </div>
+          <div className="lg:col-span-7">
+            <PanelSkeleton lines={6} heightClass="min-h-[320px]" />
+          </div>
+        </div>
+      )}
+
+      {tab === 'setup' && (!loading || config) && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Credentials & Endpoints */}
           <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface p-5 space-y-4">
@@ -424,7 +442,7 @@ export function McpPage() {
                   <button
                     type="button"
                     onClick={() => setRevealToken((r) => !r)}
-                    className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline cursor-pointer"
+                    className="apple-btn apple-btn-ghost inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[12px] text-[var(--accent-text)] cursor-pointer"
                   >
                     {revealToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                     <span>{revealToken ? 'Hide' : 'Reveal'}</span>

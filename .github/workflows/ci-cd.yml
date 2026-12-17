@@ -1,0 +1,149 @@
+name: ServerHub CI/CD Build & Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (only used when creating a draft release manually)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  ci-verify:
+    name: Typecheck, Build & Sidecar Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Build React frontend
+        run: npm run build
+
+      - name: Build & smoke-test standalone sidecar binary
+        run: |
+          node scripts/build-sidecar.mjs --target x86_64-unknown-linux-gnu
+          BIN=./src-tauri/binaries/serverhub-backend-x86_64-unknown-linux-gnu
+          chmod +x "$BIN"
+          SERVERHUB_SIDECAR=1 SERVERHUB_PORT=3919 NODE_ENV=production SERVERHUB_DATA_DIR=/tmp/sh-ci-data "$BIN" &
+          PID=$!
+          trap "kill $PID || true" EXIT
+          for i in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:3919/api/health | grep -q '"ok":true'; then
+              echo "Sidecar health OK"
+              break
+            fi
+            sleep 0.4
+          done
+          curl -sf http://127.0.0.1:3919/api/health | grep -q '"mode":"sidecar"'
+          curl -sf http://127.0.0.1:3919/api/metrics | grep -q '"current"'
+          curl -sf http://127.0.0.1:3919/api/servers | grep -q '"servers"'
+
+  build-desktop:
+    name: Build Universal App (${{ matrix.os_label }})
+    needs: ci-verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: Windows x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os_label: macOS Apple Silicon
+            runner: macos-latest
+            target: aarch64-apple-darwin
+          - os_label: macOS Intel
+            runner: macos-latest
+            target: x86_64-apple-darwin
+          - os_label: Linux x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.runner == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & Tauri build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('src-tauri/Cargo.toml') }}
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build frontend & embedded sidecar binary
+        shell: pwsh
+        run: ./build.ps1 -Target ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows' || matrix.target == 'aarch64-apple-darwin' && 'macos-arm64' || matrix.target == 'x86_64-apple-darwin' && 'macos-x64' || 'linux' }} -SkipTauri
+
+      - name: Build Tauri v2 desktop installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: 'ServerHub ${{ github.ref_name }}'
+          releaseBody: 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).'
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }}
+
+      - name: Upload built desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: serverhub-${{ matrix.target }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*
+            src-tauri/target/release/bundle/**/*
+          if-no-files-found: warn

@@ -1,0 +1,25 @@
+[package]
+name = "serverhub-rustjx"
+version = "1.0.0"
+edition = "2021"
+description = "RustJX + Axum native web server & SSR runtime companion for ServerHub"
+
+[features]
+default = ["v8"]
+v8 = ["rustjx/v8"]
+boa = ["rustjx/boa"]
+
+[dependencies]
+rustjx = { version = "0.2", default-features = false }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.31"
+tower-http = { version = "0.6", features = ["compression-gzip", "cors"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

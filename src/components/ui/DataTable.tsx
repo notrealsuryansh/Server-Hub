@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
+import { Skeleton } from './Primitives';
 
 export interface Column<T> {
   key: string;
@@ -82,7 +83,7 @@ export function DataTable<T>({
                       <button
                         type="button"
                         onClick={() => handleSort(col)}
-                        className={`inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer ${
+                        className={`apple-btn inline-flex items-center gap-1 px-1.5 py-0.5 -mx-1.5 rounded-md hover:bg-hover/70 hover:text-primary cursor-pointer ${
                           col.align === 'right' ? 'flex-row-reverse' : ''
                         }`}
                       >
@@ -109,11 +110,23 @@ export function DataTable<T>({
             {loading
               ? Array.from({ length: 5 }).map((_, idx) => (
                   <tr key={idx} style={{ height: 'var(--row-height)' }}>
-                    {columns.map((col) => (
-                      <td key={col.key} className="px-3.5 py-2">
-                        <div className="h-3.5 rounded bg-elevated/80 border border-border-subtle/50 w-3/4" />
-                      </td>
-                    ))}
+                    {columns.map((col, colIdx) => {
+                      const widthClass =
+                        colIdx === 0
+                          ? idx % 2 === 0
+                            ? 'w-4/5'
+                            : 'w-3/5'
+                          : col.align === 'right'
+                          ? 'w-12 ml-auto'
+                          : colIdx % 2 === 0
+                          ? 'w-1/2'
+                          : 'w-2/3';
+                      return (
+                        <td key={col.key} className="px-3.5 py-2">
+                          <Skeleton className={`h-3.5 ${widthClass}`} />
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))
               : sortedData.map((row) => {

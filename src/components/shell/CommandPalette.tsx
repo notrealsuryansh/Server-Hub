@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Bell,
   Blocks,
+  Contrast,
   Cpu,
   FolderOpen,
+  GitBranch,
   Globe,
   KeyRound,
   Layers,
@@ -13,19 +16,28 @@ import {
   Palette,
   Play,
   Plus,
+  RotateCw,
   ScrollText,
   Search,
+  Send,
   Server,
   Settings,
   Square,
+  Stethoscope,
   Terminal,
   Upload,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 import type { RouteId } from '../../shared/types';
 import { useServerHub } from '../../context/ServerHubContext';
 
+type SpotlightScope = 'all' | 'servers' | 'navigation' | 'logs' | 'actions';
+
 interface CommandAction {
   id: string;
+  scope: Exclude<SpotlightScope, 'all'>;
   category: string;
   label: string;
   hint?: string;
@@ -33,59 +45,82 @@ interface CommandAction {
   run: () => void;
 }
 
+const SCOPE_FILTERS: Array<{ id: SpotlightScope; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'servers', label: 'Servers' },
+  { id: 'navigation', label: 'Views' },
+  { id: 'logs', label: 'Logs & Alerts' },
+  { id: 'actions', label: 'Actions' },
+];
+
 export function CommandPalette() {
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
+    commandPaletteQuery,
+    setCommandPaletteQuery,
     setRoute,
     setAddServerModalOpen,
     setImportConfigModalOpen,
+    setSelectedControlServerId,
     servers,
     groups,
     remotes,
+    alerts,
+    logs,
+    incidents,
     startServer,
     stopServer,
+    restartServer,
     settings,
     updateSettings,
+    setUiZoom,
+    adjustUiZoom,
   } = useServerHub();
 
-  const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<SpotlightScope>('all');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (commandPaletteOpen) {
-      setQuery('');
+      setScope('all');
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 20);
+    } else {
+      setCommandPaletteQuery('');
     }
-  }, [commandPaletteOpen]);
+  }, [commandPaletteOpen, setCommandPaletteQuery]);
 
   const actions = useMemo<CommandAction[]>(() => {
-    const navRoutes: Array<{ id: RouteId; label: string; icon: React.ReactNode }> = [
-      { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-      { id: 'servers', label: 'Servers', icon: <Server className="w-4 h-4" /> },
-      { id: 'groups', label: 'Groups', icon: <Layers className="w-4 h-4" /> },
-      { id: 'logs', label: 'Logs', icon: <ScrollText className="w-4 h-4" /> },
-      { id: 'metrics', label: 'Metrics', icon: <Activity className="w-4 h-4" /> },
-      { id: 'processes', label: 'Processes', icon: <Cpu className="w-4 h-4" /> },
-      { id: 'ports', label: 'Ports', icon: <Network className="w-4 h-4" /> },
-      { id: 'files', label: 'Files', icon: <FolderOpen className="w-4 h-4" /> },
-      { id: 'terminal', label: 'Terminal', icon: <Terminal className="w-4 h-4" /> },
-      { id: 'remote', label: 'Remote Servers', icon: <Globe className="w-4 h-4" /> },
-      { id: 'environments', label: 'Environments', icon: <KeyRound className="w-4 h-4" /> },
-      { id: 'alerts', label: 'Alerts', icon: <Bell className="w-4 h-4" /> },
-      { id: 'mcp', label: 'MCP Server', icon: <Blocks className="w-4 h-4" /> },
-      { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
+    const navRoutes: Array<{ id: RouteId; label: string; hint: string; icon: React.ReactNode }> = [
+      { id: 'dashboard', label: 'Dashboard', hint: 'Host overview & telemetry', icon: <LayoutDashboard className="w-4 h-4" /> },
+      { id: 'servers', label: 'Servers', hint: 'Manage local runtimes', icon: <Server className="w-4 h-4" /> },
+      { id: 'groups', label: 'Groups', hint: 'Dependency stacks', icon: <Layers className="w-4 h-4" /> },
+      { id: 'doctor', label: 'Server Doctor', hint: 'Diagnostics & incidents', icon: <Stethoscope className="w-4 h-4" /> },
+      { id: 'logs', label: 'Logs', hint: 'Live log stream', icon: <ScrollText className="w-4 h-4" /> },
+      { id: 'metrics', label: 'Metrics', hint: 'CPU, RAM & network', icon: <Activity className="w-4 h-4" /> },
+      { id: 'processes', label: 'Processes', hint: 'OS process explorer', icon: <Cpu className="w-4 h-4" /> },
+      { id: 'ports', label: 'Ports', hint: 'Active TCP listeners', icon: <Network className="w-4 h-4" /> },
+      { id: 'alerts', label: 'Alerts', hint: 'Warnings & crashes', icon: <Bell className="w-4 h-4" /> },
+      { id: 'git', label: 'Git Manager', hint: 'Branches, diff, worktrees', icon: <GitBranch className="w-4 h-4" /> },
+      { id: 'api-client', label: 'API Client & Webhooks', hint: 'HTTP requests & hooks', icon: <Send className="w-4 h-4" /> },
+      { id: 'files', label: 'Files', hint: 'Workspace browser', icon: <FolderOpen className="w-4 h-4" /> },
+      { id: 'terminal', label: 'Terminal', hint: 'Interactive shell', icon: <Terminal className="w-4 h-4" /> },
+      { id: 'mcp', label: 'MCP Server', hint: 'AI tools & tokens', icon: <Blocks className="w-4 h-4" /> },
+      { id: 'remote', label: 'Remote Servers', hint: 'SSH targets', icon: <Globe className="w-4 h-4" /> },
+      { id: 'environments', label: 'Environments', hint: 'Env vars & secrets', icon: <KeyRound className="w-4 h-4" /> },
+      { id: 'settings', label: 'Settings', hint: 'Preferences & Developer Mode', icon: <Settings className="w-4 h-4" /> },
     ];
 
     const list: CommandAction[] = [
       {
         id: 'action-add-server',
-        category: 'Actions',
+        scope: 'actions',
+        category: 'Action',
         label: 'Add New Server',
-        hint: 'Configure local process',
-        icon: <Plus className="w-4 h-4 text-accent" />,
+        hint: 'Configure process',
+        icon: <Plus className="w-4 h-4 text-[var(--accent-text)]" />,
         run: () => {
           setRoute('servers');
           setAddServerModalOpen(true);
@@ -93,10 +128,11 @@ export function CommandPalette() {
       },
       {
         id: 'action-import-batch',
-        category: 'Actions',
+        scope: 'actions',
+        category: 'Action',
         label: 'Import package.json / Batch Configure / JSON Formatter',
         hint: 'Multi-server setup',
-        icon: <Upload className="w-4 h-4 text-accent" />,
+        icon: <Upload className="w-4 h-4 text-[var(--accent-text)]" />,
         run: () => {
           setRoute('servers');
           setImportConfigModalOpen(true);
@@ -104,15 +140,16 @@ export function CommandPalette() {
       },
       {
         id: 'action-toggle-theme',
-        category: 'Actions',
+        scope: 'actions',
+        category: 'Appearance',
         label:
           settings.appearance.theme === 'light'
             ? 'Switch to True Black Theme'
             : 'Switch to Light Theme',
-        hint: 'Appearance',
-        icon: <Palette className="w-4 h-4 text-accent" />,
+        hint: 'Theme mode',
+        icon: <Palette className="w-4 h-4 text-[var(--accent-text)]" />,
         run: () =>
-          updateSettings({
+          void updateSettings({
             ...settings,
             appearance: {
               ...settings.appearance,
@@ -120,30 +157,95 @@ export function CommandPalette() {
             },
           }),
       },
+      {
+        id: 'action-toggle-glass',
+        scope: 'actions',
+        category: 'Appearance',
+        label: settings.appearance.glassEffects
+          ? 'Disable Liquid Glass Material'
+          : 'Enable Liquid Glass Material',
+        hint: 'Floating bars',
+        icon: <Contrast className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () =>
+          void updateSettings({
+            ...settings,
+            appearance: {
+              ...settings.appearance,
+              glassEffects: !settings.appearance.glassEffects,
+            },
+          }),
+      },
+      {
+        id: 'action-zoom-in',
+        scope: 'actions',
+        category: 'Zoom',
+        label: `Zoom In Workspace (${Math.min(130, (settings.appearance.zoomPercent || 100) + 10)}%)`,
+        hint: 'Ctrl+=',
+        icon: <ZoomIn className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () => adjustUiZoom(10),
+      },
+      {
+        id: 'action-zoom-out',
+        scope: 'actions',
+        category: 'Zoom',
+        label: `Zoom Out Workspace (${Math.max(80, (settings.appearance.zoomPercent || 100) - 10)}%)`,
+        hint: 'Ctrl+-',
+        icon: <ZoomOut className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () => adjustUiZoom(-10),
+      },
+      {
+        id: 'action-zoom-reset',
+        scope: 'actions',
+        category: 'Zoom',
+        label: 'Reset Interface Zoom (100%)',
+        hint: 'Ctrl+0',
+        icon: <RotateCcw className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () => setUiZoom(100),
+      },
+      ...servers.flatMap<CommandAction>((s) => [
+        {
+          id: `srv-toggle-${s.id}`,
+          scope: 'servers',
+          category: s.status === 'running' ? 'Running' : 'Stopped',
+          label: `${s.status === 'running' ? 'Stop' : 'Start'} ${s.name}`,
+          hint: `${s.runtime}${s.port ? ` :${s.port}` : ''}`,
+          icon:
+            s.status === 'running' ? (
+              <Square className="w-4 h-4 text-error" />
+            ) : (
+              <Play className="w-4 h-4 text-success" />
+            ),
+          run: () => {
+            setSelectedControlServerId(s.id);
+            void (s.status === 'running' ? stopServer(s.id) : startServer(s.id));
+          },
+        },
+        {
+          id: `srv-restart-${s.id}`,
+          scope: 'servers',
+          category: 'Server',
+          label: `Restart ${s.name}`,
+          hint: s.command,
+          icon: <RotateCw className="w-4 h-4 text-[var(--accent-text)]" />,
+          run: () => {
+            setSelectedControlServerId(s.id);
+            void restartServer(s.id);
+          },
+        },
+      ]),
       ...navRoutes.map((r) => ({
         id: `nav-${r.id}`,
-        category: 'Navigation',
-        label: `Go to ${r.label}`,
-        hint: `#/${r.id}`,
+        scope: 'navigation' as const,
+        category: 'View',
+        label: r.label,
+        hint: r.hint,
         icon: r.icon,
         run: () => setRoute(r.id),
       })),
-      ...servers.map((s) => ({
-        id: `srv-${s.id}`,
-        category: 'Servers',
-        label: `${s.status === 'running' ? 'Stop' : 'Start'} ${s.name}`,
-        hint: `${s.runtime}${s.port ? ` · :${s.port}` : ''}`,
-        icon:
-          s.status === 'running' ? (
-            <Square className="w-4 h-4 text-error" />
-          ) : (
-            <Play className="w-4 h-4 text-success" />
-          ),
-        run: () => (s.status === 'running' ? stopServer(s.id) : startServer(s.id)),
-      })),
       ...groups.map((g) => ({
         id: `grp-${g.id}`,
-        category: 'Groups',
+        scope: 'servers' as const,
+        category: 'Group',
         label: `Open Group: ${g.name}`,
         hint: `${g.serverIds.length} servers`,
         icon: <Layers className="w-4 h-4" />,
@@ -151,39 +253,82 @@ export function CommandPalette() {
       })),
       ...remotes.map((r) => ({
         id: `rem-${r.id}`,
-        category: 'Remote Hosts',
+        scope: 'navigation' as const,
+        category: 'Remote',
         label: `Inspect Remote: ${r.name}`,
         hint: `${r.username}@${r.host}`,
         icon: <Globe className="w-4 h-4" />,
         run: () => setRoute('remote'),
       })),
+      ...alerts.slice(0, 12).map((a) => ({
+        id: `alt-${a.id}`,
+        scope: 'logs' as const,
+        category: a.severity === 'critical' ? 'Critical' : a.severity === 'warning' ? 'Warning' : 'Alert',
+        label: a.title,
+        hint: a.source,
+        icon: <Bell className="w-4 h-4 text-warning" />,
+        run: () => setRoute('alerts'),
+      })),
+      ...incidents.slice(0, 10).map((inc) => ({
+        id: `inc-${inc.id}`,
+        scope: 'logs' as const,
+        category: 'Incident',
+        label: inc.title,
+        hint: inc.serverName,
+        icon: <AlertTriangle className="w-4 h-4 text-error" />,
+        run: () => setRoute('doctor'),
+      })),
+      ...logs
+        .slice(-25)
+        .reverse()
+        .map((l) => ({
+          id: `log-${l.id}`,
+          scope: 'logs' as const,
+          category: `Log ${l.level}`,
+          label: l.message,
+          hint: l.serverName,
+          icon: <ScrollText className="w-4 h-4 text-secondary" />,
+          run: () => setRoute('logs'),
+        })),
     ];
 
-    const q = query.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        a.category.toLowerCase().includes(q) ||
-        (a.hint && a.hint.toLowerCase().includes(q))
-    );
+    const q = commandPaletteQuery.trim().toLowerCase();
+    return list.filter((item) => {
+      if (scope !== 'all' && item.scope !== scope) return false;
+      if (!q) {
+        return item.scope !== 'logs' || scope === 'logs';
+      }
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        (item.hint && item.hint.toLowerCase().includes(q))
+      );
+    });
   }, [
+    alerts,
+    commandPaletteQuery,
     groups,
-    query,
+    incidents,
+    logs,
     remotes,
+    restartServer,
+    scope,
     servers,
     setAddServerModalOpen,
     setImportConfigModalOpen,
     setRoute,
+    setSelectedControlServerId,
     settings,
     startServer,
     stopServer,
     updateSettings,
+    adjustUiZoom,
+    setUiZoom,
   ]);
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query]);
+  }, [commandPaletteQuery, scope]);
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
@@ -191,6 +336,11 @@ export function CommandPalette() {
       if (e.key === 'Escape') {
         e.preventDefault();
         setCommandPaletteOpen(false);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        const curIdx = SCOPE_FILTERS.findIndex((s) => s.id === scope);
+        const nextIdx = (curIdx + 1) % SCOPE_FILTERS.length;
+        setScope(SCOPE_FILTERS[nextIdx].id);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((i) => (actions.length ? (i + 1) % actions.length : 0));
@@ -205,13 +355,15 @@ export function CommandPalette() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, commandPaletteOpen, selectedIndex, setCommandPaletteOpen]);
+  }, [actions, commandPaletteOpen, scope, selectedIndex, setCommandPaletteOpen]);
 
   if (!commandPaletteOpen) return null;
 
+  const glassEnabled = settings.appearance.glassEffects;
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4 apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setCommandPaletteOpen(false);
       }}
@@ -219,32 +371,58 @@ export function CommandPalette() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Command Palette"
-        className="w-full max-w-xl rounded-2xl border border-border-subtle bg-surface liquid-glass-panel shadow-2xl overflow-hidden"
+        aria-label="Spotlight Search & Command Palette"
+        className={`w-full max-w-2xl rounded-[22px] border overflow-hidden apple-modal-zoom ${
+          glassEnabled
+            ? 'liquid-glass-panel'
+            : 'bg-surface border-border-strong shadow-2xl'
+        }`}
       >
-        <div className="flex items-center gap-3 px-4 h-12 border-b border-border-subtle">
-          <Search className="w-4 h-4 text-muted shrink-0" />
+        <div className="flex items-center gap-3 px-4 h-13 border-b border-border-subtle">
+          <Search className="w-4.5 h-4.5 text-[var(--accent-text)] shrink-0" />
           <input
             ref={inputRef}
             type="text"
-            aria-label="Search commands, routes, or servers"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command, route, or server name..."
-            className="flex-1 bg-transparent text-[14px] text-primary placeholder:text-muted rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+            aria-label="Search commands, routes, servers, or logs"
+            value={commandPaletteQuery}
+            onChange={(e) => setCommandPaletteQuery(e.target.value)}
+            placeholder="Search servers, views, logs, alerts, or actions..."
+            className="flex-1 bg-transparent text-[15px] text-primary placeholder:text-muted rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
           />
-          <kbd className="px-1.5 py-0.5 text-[11px] font-mono text-muted bg-elevated border border-border-subtle rounded">
+          <kbd className="px-2 py-0.5 text-[11px] font-mono text-secondary bg-white/[0.06] border border-border-subtle rounded-full">
             Esc
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div className="flex items-center gap-1 px-3 py-2 border-b border-border-subtle overflow-x-auto">
+          {SCOPE_FILTERS.map((f) => {
+            const active = scope === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setScope(f.id)}
+                className={`h-7 px-3 rounded-full text-[12px] whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? glassEnabled
+                      ? 'liquid-glass-active-pill text-primary font-semibold'
+                      : 'bg-elevated text-primary font-semibold border border-border-subtle'
+                    : 'text-secondary font-medium hover:text-primary hover:bg-white/[0.05]'
+                }`}
+              >
+                {f.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="max-h-88 overflow-y-auto p-2">
           {actions.length === 0 ? (
-            <div className="py-10 text-center text-[13px] text-muted">
-              No matching commands found.
+            <div className="py-12 text-center text-[13px] text-muted">
+              No matching servers, views, logs, or actions found.
             </div>
           ) : (
-            actions.map((item, idx) => {
+            actions.slice(0, 40).map((item, idx) => {
               const active = idx === selectedIndex;
               return (
                 <button
@@ -255,19 +433,19 @@ export function CommandPalette() {
                     item.run();
                     setCommandPaletteOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                    active ? 'bg-elevated text-primary' : 'text-secondary hover:bg-hover/60'
+                  className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                    active ? 'bg-white/[0.11] text-primary' : 'text-secondary hover:bg-white/[0.05]'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <span className="text-muted shrink-0">{item.icon}</span>
                     <span className="text-[13px] font-medium truncate">{item.label}</span>
                   </span>
-                  <span className="flex items-center gap-2 shrink-0">
+                  <span className="flex items-center gap-2 shrink-0 max-w-[44%]">
                     {item.hint && (
-                      <span className="text-[11px] font-mono text-muted">{item.hint}</span>
+                      <span className="text-[11px] font-mono text-muted truncate">{item.hint}</span>
                     )}
-                    <span className="text-[11px] text-muted px-1.5 py-0.5 rounded bg-app border border-border-subtle">
+                    <span className="text-[11px] text-secondary px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] shrink-0">
                       {item.category}
                     </span>
                   </span>
@@ -275,6 +453,15 @@ export function CommandPalette() {
               );
             })
           )}
+        </div>
+
+        <div className="flex items-center justify-between px-4 py-2 border-t border-border-subtle text-[11px] text-muted">
+          <div className="flex items-center gap-3">
+            <span>↑↓ Navigate</span>
+            <span>↵ Select</span>
+            <span>Tab Switch filter</span>
+          </div>
+          <span>{actions.length} results</span>
         </div>
       </div>
     </div>

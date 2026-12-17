@@ -5,6 +5,7 @@ import net from 'node:net';
 import type {
   ActivityItem,
   AlertItem,
+  IncidentEvent,
   LogEntry,
   LogLevel,
   ManagedServer,
@@ -12,6 +13,7 @@ import type {
   ServerDependency,
 } from '../src/shared/types';
 import { resolveSafeWorkspacePath } from './fileService';
+import { getRepoHeadQuick } from './gitService';
 import type { LocalStore } from './store';
 
 export function orderServersByDependencies(
@@ -59,10 +61,13 @@ interface RuntimeState {
   lastExitCode: number | null;
   child: ChildProcess | null;
   stopping: boolean;
+  commitHash: string | null;
+  branch: string | null;
 }
 
 export type LogListener = (entry: LogEntry) => void;
 export type StateListener = () => void;
+export type IncidentListener = (incident: IncidentEvent) => void;
 
 export function tokenizeCommand(commandLine: string): string[] {
   const args: string[] = [];
@@ -129,6 +134,7 @@ export class ProcessManager {
   private seqCounter = 1;
   private logListeners = new Set<LogListener>();
   private stateListeners = new Set<StateListener>();
+  private incidentListeners = new Set<IncidentListener>();
   private shuttingDown = false;
 
   constructor(store: LocalStore) {
@@ -143,6 +149,11 @@ export class ProcessManager {
   onStateChange(fn: StateListener): () => void {
     this.stateListeners.add(fn);
     return () => this.stateListeners.delete(fn);
+  }
+
+  onIncident(fn: IncidentListener): () => void {
+    this.incidentListeners.add(fn);
+    return () => this.incidentListeners.delete(fn);
   }
 
   private notifyState() {
@@ -181,6 +192,8 @@ export class ProcessManager {
   ) {
     const settings = this.store.getSettings();
     const maxLines = Math.max(200, settings.logs.maxBufferLines || 2000);
+    const st = this.runtimes.get(serverId);
+    const stampCommit = settings.git?.stampLogsWithCommit ?? true;
     const entry: LogEntry = {
       id: crypto.randomUUID(),
       seq: this.seqCounter++,
@@ -191,6 +204,8 @@ export class ProcessManager {
       level,
       message: this.redactMessage(message),
       source,
+      commitHash: stampCommit ? (st?.commitHash ?? null) : null,
+      branch: stampCommit ? (st?.branch ?? null) : null,
     };
     this.logs.push(entry);
     if (this.logs.length > maxLines) {
@@ -296,6 +311,45 @@ export class ProcessManager {
     });
   }
 
+  private recordIncident(params: {
+    serverId: string | null;
+    serverName: string;
+    severity: IncidentEvent['severity'];
+    type: IncidentEvent['type'];
+    title: string;
+    summary: string;
+    exitCode?: number | null;
+    commitHash?: string | null;
+    branch?: string | null;
+    cpuPercent?: number | null;
+    ramMb?: number | null;
+  }) {
+    const recentLogs = params.serverId
+      ? this.getLogs({ serverId: params.serverId, limit: 8 }).map((l) => `[${l.level}] ${l.message}`)
+      : [];
+    const inc: IncidentEvent = {
+      id: crypto.randomUUID(),
+      serverId: params.serverId,
+      serverName: params.serverName,
+      severity: params.severity,
+      type: params.type,
+      title: params.title,
+      summary: params.summary,
+      exitCode: params.exitCode ?? null,
+      commitHash: params.commitHash ?? null,
+      branch: params.branch ?? null,
+      cpuPercent: params.cpuPercent ?? null,
+      ramMb: params.ramMb ?? null,
+      logExcerpt: recentLogs,
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    };
+    this.store.addIncident(inc);
+    for (const fn of this.incidentListeners) {
+      fn(inc);
+    }
+  }
+
   startServer(id: string): { ok: boolean; error?: string } {
     const cfg = this.store.listServerConfigs().find((s) => s.id === id);
     if (!cfg) {
@@ -349,8 +403,17 @@ export class ProcessManager {
         lastExitCode: null,
         child,
         stopping: false,
+        commitHash: existing?.commitHash ?? null,
+        branch: existing?.branch ?? null,
       };
       this.runtimes.set(id, state);
+
+      void getRepoHeadQuick(cfg.cwd).then((head) => {
+        if (head.isRepo) {
+          state.commitHash = head.shortHash;
+          state.branch = head.branch;
+        }
+      });
 
       this.appendLog(id, cfg.name, cfg.runtime, 'INFO', `Started process (PID ${child.pid ?? 'unknown'}): ${cfg.command}`, 'system');
       this.recordActivity('start', `${cfg.name} started`, `PID ${child.pid ?? '—'} · ${cfg.command}`);
@@ -373,6 +436,19 @@ export class ProcessManager {
         state.child = null;
         this.appendLog(id, cfg.name, cfg.runtime, 'ERROR', `Failed to launch: ${err.message}`, 'system');
         this.emitAlert('critical', cfg.name, 'Process launch failure', err.message);
+        this.recordIncident({
+          serverId: id,
+          serverName: cfg.name,
+          severity: 'critical',
+          type: 'launch-error',
+          title: `${cfg.name} failed to launch`,
+          summary: err.message,
+          exitCode: 1,
+          commitHash: state.commitHash,
+          branch: state.branch,
+          cpuPercent: state.cpuPercent,
+          ramMb: state.ramMb,
+        });
         this.recordActivity('error', `${cfg.name} failed to start`, err.message);
         this.notifyState();
       });
@@ -419,6 +495,19 @@ export class ProcessManager {
             `${cfg.name} terminated with exit code ${code ?? 'null'}.`
           );
         }
+        this.recordIncident({
+          serverId: id,
+          serverName: cfg.name,
+          severity: 'critical',
+          type: 'crash',
+          title: `${cfg.name} exited unexpectedly (code ${code ?? 'null'})`,
+          summary: signal ? `Terminated by signal ${signal}` : `Non-zero process exit (${code ?? 'null'})`,
+          exitCode: code,
+          commitHash: state.commitHash,
+          branch: state.branch,
+          cpuPercent: state.cpuPercent,
+          ramMb: state.ramMb,
+        });
         this.recordActivity('error', `${cfg.name} crashed`, `Exit code ${code ?? 'null'}`);
         this.notifyState();
 
@@ -592,6 +681,25 @@ export class ProcessManager {
     if (st) st.restartCount = 0;
     await this.stopServer(id);
     return this.startServer(id);
+  }
+
+  async restartServersByRepoPath(repoPath: string): Promise<string[]> {
+    const normalizedRepo = (repoPath || '.').replace(/\\/g, '/');
+    const links = new Map(this.store.listServerRepoLinks().map((l) => [l.serverId, l]));
+    const restartedIds: string[] = [];
+
+    for (const srv of this.listServers()) {
+      const link = links.get(srv.id);
+      if (!link?.restartOnPull) continue;
+      const srvRepo = (link.repoPath || srv.cwd || '.').replace(/\\/g, '/');
+      if (srvRepo === normalizedRepo || normalizedRepo === '.') {
+        if (srv.status === 'running') {
+          await this.restartServer(srv.id);
+          restartedIds.push(srv.id);
+        }
+      }
+    }
+    return restartedIds;
   }
 
   async deleteServer(id: string) {

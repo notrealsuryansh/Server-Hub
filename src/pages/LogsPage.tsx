@@ -362,7 +362,7 @@ export function LogsPage() {
           type="button"
           onClick={() => toggleBookmark(entry.id)}
           aria-label={isBookmarked ? `Remove bookmark on line ${entry.seq}` : `Bookmark line ${entry.seq}`}
-          className={`shrink-0 p-0.5 rounded transition-colors cursor-pointer ${
+          className={`apple-btn apple-btn-ghost shrink-0 p-1 rounded-md cursor-pointer ${
             isBookmarked ? 'text-amber-400' : 'text-muted/50 hover:text-secondary'
           }`}
         >
@@ -387,6 +387,15 @@ export function LogsPage() {
           {entry.level}
         </span>
 
+        {entry.commitHash && (
+          <span
+            title={entry.branch ? `Branch ${entry.branch}` : 'Active commit'}
+            className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-elevated text-accent shrink-0"
+          >
+            {entry.commitHash}
+          </span>
+        )}
+
         <span
           style={{ fontSize: `${settings.logs.fontSize || 13}px` }}
           className={`flex-1 min-w-0 text-primary ${
@@ -406,7 +415,7 @@ export function LogsPage() {
             onClick={() => setJsonInspectEntry({ entry, parsed: jsonPayload })}
             title="Inspect formatted JSON payload"
             aria-label={`Format JSON on line ${entry.seq}`}
-            className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-accent bg-accent/10 hover:bg-accent/20 cursor-pointer"
+            className="apple-btn apple-btn-outline shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-accent cursor-pointer"
           >
             <Braces className="w-3 h-3" />
             <span>JSON</span>
@@ -417,7 +426,7 @@ export function LogsPage() {
   };
 
   return (
-    <div className="space-y-5 flex flex-col h-[calc(100vh-7.5rem)]">
+    <div className="space-y-5 flex flex-col h-[calc(100vh-12rem)] min-h-[380px]">
       <div className="flex flex-wrap items-start justify-between gap-4 shrink-0">
         <div>
           <h1 className="page-title">Logs</h1>
@@ -522,7 +531,7 @@ export function LogsPage() {
             ]}
           />
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-surface border border-border-subtle">
+          <div className="apple-segment-group">
             {LEVELS.map((lvl) => {
               const active = enabledLevels[lvl];
               const accentText =
@@ -537,13 +546,12 @@ export function LogsPage() {
                 <button
                   key={lvl}
                   type="button"
+                  data-active={active}
                   onClick={() =>
                     setEnabledLevels((prev) => ({ ...prev, [lvl]: !prev[lvl] }))
                   }
-                  className={`px-2 py-1 rounded-md text-[12px] font-mono font-medium transition-colors cursor-pointer ${
-                    active
-                      ? `bg-elevated border border-border-subtle ${accentText}`
-                      : 'text-muted border border-transparent opacity-60 hover:opacity-100'
+                  className={`apple-segment-item px-2 py-1 text-[12px] font-mono font-medium cursor-pointer ${
+                    active ? accentText : 'text-muted opacity-65 hover:opacity-100'
                   }`}
                 >
                   {lvl}
@@ -713,7 +721,7 @@ export function LogsPage() {
       >
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-elevated border border-border-subtle">
+            <div className="apple-segment-group">
               {(
                 [
                   ['errors', 'Explain Errors'],
@@ -724,14 +732,13 @@ export function LogsPage() {
                 <button
                   key={m}
                   type="button"
+                  data-active={aiMode === m}
                   onClick={() => {
                     setAiMode(m);
                     void runLogAnalysis(m);
                   }}
-                  className={`px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer transition-colors ${
-                    aiMode === m
-                      ? 'bg-surface text-primary border border-border-subtle'
-                      : 'text-secondary hover:text-primary border border-transparent'
+                  className={`apple-segment-item px-2.5 py-1 text-[12px] font-medium cursor-pointer ${
+                    aiMode === m ? 'text-primary' : 'text-secondary hover:text-primary'
                   }`}
                 >
                   {label}

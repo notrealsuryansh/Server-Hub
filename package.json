@@ -9,7 +9,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "dev:rustjx": "cd rustjx && cargo run",
+    "build:rustjx-v8": "npm run build && cd rustjx && cargo build --release",
+    "build:rustjx-boa": "npm run build && cd rustjx && cargo build --release --no-default-features --features boa",
+    "dev:tauri": "cargo tauri dev",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "build:tauri": "cargo tauri build",
+    "build:desktop": "npm run build && npm run build:sidecar && cargo tauri build"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

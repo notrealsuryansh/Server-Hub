@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { formatDuration, formatMb } from '../lib/format';
 import { useServerHub, type MetricPoint } from '../context/ServerHubContext';
 import { TelemetryChart } from '../components/charts/TelemetryChart';
-import { Tabs } from '../components/ui/Primitives';
+import { ListRowsSkeleton, StatCardsSkeleton, Tabs } from '../components/ui/Primitives';
 import { RuntimeIcon } from '../components/ui/RuntimeIcon';
 
 const RANGE_MINUTES: Record<string, number> = {
@@ -15,19 +15,24 @@ const RANGE_MINUTES: Record<string, number> = {
 };
 
 export function MetricsPage() {
-  const { metrics, metricsHistory, servers, settings } = useServerHub();
+  const { loading, metrics, metricsHistory, servers, settings } = useServerHub();
   const [range, setRange] = useState<'5m' | '15m' | '1h' | '24h'>('15m');
   const [rangePoints, setRangePoints] = useState<MetricPoint[]>(metricsHistory);
+  const [loadingRange, setLoadingRange] = useState(false);
 
   useEffect(() => {
     let active = true;
     const mins = RANGE_MINUTES[range] || 15;
+    setLoadingRange(true);
     api
       .getMetricsHistory(mins)
       .then((res) => {
         if (active) setRangePoints(res.points);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingRange(false);
+      });
     return () => {
       active = false;
     };
@@ -61,59 +66,63 @@ export function MetricsPage() {
       </div>
 
       {/* Host Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary">
-            <span>CPU Usage</span>
-            <Cpu className="w-4 h-4 text-accent" />
+      {loading && !metrics ? (
+        <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary">
+              <span>CPU Usage</span>
+              <Cpu className="w-4 h-4 text-accent" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
+              {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics ? `Load avg: ${metrics.loadAvg.join(' / ')}` : '—'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
-            {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics ? `Load avg: ${metrics.loadAvg.join(' / ')}` : '—'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary">
-            <span>Memory</span>
-            <MemoryStick className="w-4 h-4 text-sky-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary">
+              <span>Memory</span>
+              <MemoryStick className="w-4 h-4 text-sky-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
+              {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics ? `${formatMb(metrics.ramUsedMb)} / ${formatMb(metrics.ramTotalMb)}` : '—'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
-            {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics ? `${formatMb(metrics.ramUsedMb)} / ${formatMb(metrics.ramTotalMb)}` : '—'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary">
-            <span>Network I/O</span>
-            <Network className="w-4 h-4 text-emerald-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary">
+              <span>Network I/O</span>
+              <Network className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
+              {metrics ? `${metrics.networkRxKbps.toFixed(1)} KB/s` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics ? `TX ${metrics.networkTxKbps.toFixed(1)} KB/s` : '—'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
-            {metrics ? `${metrics.networkRxKbps.toFixed(1)} KB/s` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics ? `TX ${metrics.networkTxKbps.toFixed(1)} KB/s` : '—'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary">
-            <span>Filesystem</span>
-            <HardDrive className="w-4 h-4 text-indigo-400" />
-          </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
-            {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics ? `${metrics.diskUsedGb} GB / ${metrics.diskTotalGb} GB` : '—'}
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary">
+              <span>Filesystem</span>
+              <HardDrive className="w-4 h-4 text-indigo-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
+              {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics ? `${metrics.diskUsedGb} GB / ${metrics.diskTotalGb} GB` : '—'}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -123,11 +132,12 @@ export function MetricsPage() {
           timestamps={timestamps}
           maxY={100}
           unit="%"
+          loading={(loading || loadingRange) && points.length === 0}
           series={[
             {
               id: 'cpu',
               label: 'CPU %',
-              color: settings.appearance.accentColor || '#14B8A6',
+              color: settings.appearance.accentColor || '#FF2D55',
               values: points.map((p) => p.cpuPercent),
             },
             {
@@ -144,6 +154,7 @@ export function MetricsPage() {
           subtitle="Interface receive and transmit rate"
           timestamps={timestamps}
           unit=" KB/s"
+          loading={(loading || loadingRange) && points.length === 0}
           series={[
             {
               id: 'rx',
@@ -172,7 +183,9 @@ export function MetricsPage() {
               {runningServers.length} active
             </span>
           </div>
-          {runningServers.length === 0 ? (
+          {loading && servers.length === 0 ? (
+            <ListRowsSkeleton rows={3} />
+          ) : runningServers.length === 0 ? (
             <div className="py-10 text-center text-[13px] text-muted">
               No managed servers are currently running. Start a configured server to compare per-service CPU and RAM usage.
             </div>
@@ -210,32 +223,36 @@ export function MetricsPage() {
             <Activity className="w-4 h-4 text-accent" />
             <h2 className="section-title">Host Runtime</h2>
           </div>
-          <div className="divide-y divide-border-subtle text-[13px]">
-            <div className="py-2 flex justify-between">
-              <span className="text-secondary">Hostname</span>
-              <span className="font-mono text-primary">{metrics?.hostname || '—'}</span>
+          {loading && !metrics ? (
+            <ListRowsSkeleton rows={5} compact />
+          ) : (
+            <div className="divide-y divide-border-subtle text-[13px]">
+              <div className="py-2 flex justify-between">
+                <span className="text-secondary">Hostname</span>
+                <span className="font-mono text-primary">{metrics?.hostname || '—'}</span>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-secondary">OS / Kernel</span>
+                <span className="font-mono text-primary">
+                  {metrics ? `${metrics.platform} ${metrics.osRelease}` : '—'}
+                </span>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-secondary">Node.js</span>
+                <span className="font-mono text-primary">{metrics?.nodeVersion || '—'}</span>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-secondary">Python</span>
+                <span className="font-mono text-primary">{metrics?.pythonVersion || 'Not detected'}</span>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-secondary">Host Uptime</span>
+                <span className="font-mono tabular-nums text-primary">
+                  {metrics ? formatDuration(metrics.uptimeSeconds) : '—'}
+                </span>
+              </div>
             </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-secondary">OS / Kernel</span>
-              <span className="font-mono text-primary">
-                {metrics ? `${metrics.platform} ${metrics.osRelease}` : '—'}
-              </span>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-secondary">Node.js</span>
-              <span className="font-mono text-primary">{metrics?.nodeVersion || '—'}</span>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-secondary">Python</span>
-              <span className="font-mono text-primary">{metrics?.pythonVersion || 'Not detected'}</span>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-secondary">Host Uptime</span>
-              <span className="font-mono tabular-nums text-primary">
-                {metrics ? formatDuration(metrics.uptimeSeconds) : '—'}
-              </span>
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

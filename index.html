@@ -1,6 +1,41 @@
 <!doctype html>
 <html lang="en" class="dark" data-theme="true-black">
   <head>
+    <script>
+      (function () {
+        try {
+          var own = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var proto = Object.getPrototypeOf(window);
+          var protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'fetch') : undefined;
+          var desc = own || protoDesc;
+          if (desc && desc.get && !desc.set && desc.configurable) {
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: Boolean(desc.enumerable),
+              get: function () {
+                return desc.get.call(window);
+              },
+              set: function () {}
+            });
+          }
+        } catch (_) {}
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (
+              typeof event.filename === 'string' &&
+              event.filename.indexOf('chrome-extension://') === 0 &&
+              typeof event.message === 'string' &&
+              event.message.indexOf('Cannot set property fetch') !== -1
+            ) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ServerHub — Universal Server Manager</title>

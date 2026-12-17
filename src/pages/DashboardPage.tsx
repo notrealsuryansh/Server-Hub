@@ -1,7 +1,6 @@
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
   Cpu,
   HardDrive,
   MemoryStick,
@@ -17,12 +16,19 @@ import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { TelemetryChart } from '../components/charts/TelemetryChart';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Button, EmptyState, StatusIndicator } from '../components/ui/Primitives';
+import {
+  Button,
+  EmptyState,
+  ListRowsSkeleton,
+  StatCardsSkeleton,
+  StatusIndicator,
+} from '../components/ui/Primitives';
 import { RuntimeIcon } from '../components/ui/RuntimeIcon';
 import type { ManagedServer } from '../shared/types';
 
 export function DashboardPage() {
   const {
+    loading,
     metrics,
     metricsHistory,
     servers,
@@ -144,89 +150,94 @@ export function DashboardPage() {
       </div>
 
       {/* Real Host & Fleet Operational Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Host CPU</span>
-            <Cpu className="w-4 h-4 text-accent" />
+      {loading && !metrics ? (
+        <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 xl:grid-cols-4" />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Host CPU</span>
+              <Cpu className="w-4 h-4 text-accent" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics
+                ? `${metrics.cpuCores} cores, load ${metrics.loadAvg[0].toFixed(2)}`
+                : 'Sampling CPU...'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics
-              ? `${metrics.cpuCores} cores · Load ${metrics.loadAvg[0].toFixed(2)}`
-              : 'Sampling CPU...'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Host Memory</span>
-            <MemoryStick className="w-4 h-4 text-sky-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Host Memory</span>
+              <MemoryStick className="w-4 h-4 text-sky-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics
+                ? `${formatMb(metrics.ramUsedMb)} / ${formatMb(metrics.ramTotalMb)}`
+                : 'Sampling memory...'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics
-              ? `${formatMb(metrics.ramUsedMb)} / ${formatMb(metrics.ramTotalMb)}`
-              : 'Sampling memory...'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Disk & Uptime</span>
-            <HardDrive className="w-4 h-4 text-indigo-400" />
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Disk & Uptime</span>
+              <HardDrive className="w-4 h-4 text-indigo-400" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}
+            </div>
+            <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
+              {metrics
+                ? `${metrics.diskUsedGb} / ${metrics.diskTotalGb} GB, up ${formatDuration(metrics.uptimeSeconds)}`
+                : 'Inspecting filesystem...'}
+            </div>
           </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}
-          </div>
-          <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-            {metrics
-              ? `${metrics.diskUsedGb} / ${metrics.diskTotalGb} GB · Up ${formatDuration(metrics.uptimeSeconds)}`
-              : 'Inspecting filesystem...'}
-          </div>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4">
-          <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
-            <span>Managed Servers</span>
-            <Server className="w-4 h-4 text-secondary" />
-          </div>
-          <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
-            {servers.length}
-          </div>
-          <div className="flex items-center gap-2 text-[12px] text-muted mt-1 font-mono tabular-nums">
-            <span className="text-success">{runningCount} running</span>
-            <span>·</span>
-            <span>{stoppedCount} stopped</span>
-            {errorCount > 0 && (
-              <>
-                <span>·</span>
-                <span className="text-error">{errorCount} issue</span>
-              </>
-            )}
+          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+            <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
+              <span>Managed Servers</span>
+              <Server className="w-4 h-4 text-secondary" />
+            </div>
+            <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
+              {servers.length}
+            </div>
+            <div className="flex items-center gap-2 text-[12px] text-muted mt-1 font-mono tabular-nums">
+              <span className="text-success">{runningCount} running</span>
+              <span>·</span>
+              <span>{stoppedCount} stopped</span>
+              {errorCount > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-error">{errorCount} issue</span>
+                </>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Host Telemetry Chart + Recent Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         <div className="lg:col-span-2">
           <TelemetryChart
             title="Host Resource Utilization"
-            subtitle={metrics ? `${metrics.hostname} · ${metrics.platform} ${metrics.arch}` : 'Live OS telemetry'}
+            subtitle={metrics ? `${metrics.hostname} (${metrics.platform} ${metrics.arch})` : 'Live OS telemetry'}
             timestamps={timestamps}
             maxY={100}
             unit="%"
             height={210}
+            loading={loading && recentPoints.length === 0}
             series={[
               {
                 id: 'cpu',
                 label: 'CPU',
-                color: settings.appearance.accentColor || '#14B8A6',
+                color: settings.appearance.accentColor || '#FF2D55',
                 values: recentPoints.map((p) => p.cpuPercent),
               },
               {
@@ -242,17 +253,14 @@ export function DashboardPage() {
         <div className="rounded-xl border border-border-subtle bg-surface p-4 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <h2 className="section-title">Recent Activity</h2>
-            <button
-              type="button"
-              onClick={() => setRoute('alerts')}
-              className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline cursor-pointer"
-            >
-              <span>Alerts ({unackedAlerts})</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <Button size="xs" variant="ghost" onClick={() => setRoute('alerts')}>
+              {`Alerts (${unackedAlerts})`}
+            </Button>
           </div>
 
-          {activities.length === 0 ? (
+          {loading && activities.length === 0 ? (
+            <ListRowsSkeleton rows={4} compact />
+          ) : activities.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-8 text-[13px] text-muted">
               <Activity className="w-5 h-5 mb-2 text-muted" />
               <p>No server lifecycle events recorded yet.</p>
@@ -284,18 +292,20 @@ export function DashboardPage() {
         <div className="flex items-center justify-between">
           <h2 className="section-title">Configured Servers</h2>
           {servers.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setRoute('servers')}
-              className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline cursor-pointer"
-            >
-              <span>Open Servers</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <Button size="xs" variant="ghost" onClick={() => setRoute('servers')}>
+              Manage Servers
+            </Button>
           )}
         </div>
 
-        {servers.length === 0 ? (
+        {loading && servers.length === 0 ? (
+          <DataTable
+            data={[]}
+            columns={serverColumns}
+            rowKey={(s) => s.id}
+            loading={true}
+          />
+        ) : servers.length === 0 ? (
           <EmptyState
             icon={<Server className="w-5 h-5" />}
             title="No servers configured yet"
@@ -347,7 +357,11 @@ export function DashboardPage() {
           </Button>
         </div>
 
-        {tailLogs.length === 0 ? (
+        {loading && tailLogs.length === 0 ? (
+          <div className="px-4 py-2">
+            <ListRowsSkeleton rows={4} compact />
+          </div>
+        ) : tailLogs.length === 0 ? (
           <div className="px-4 py-8 text-center text-[13px] text-muted">
             No server log lines captured yet. Start a configured server to stream stdout and stderr in real time.
           </div>
@@ -361,7 +375,7 @@ export function DashboardPage() {
                   ? 'text-warning'
                   : l.level === 'DEBUG'
                   ? 'text-muted'
-                  : 'text-accent';
+                  : 'text-[var(--accent-text)]';
               return (
                 <div key={l.id} className="flex items-baseline gap-2.5 px-1.5 rounded hover:bg-hover/50">
                   <span className="text-muted tabular-nums shrink-0 text-[12px]">

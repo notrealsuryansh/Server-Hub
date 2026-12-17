@@ -4,9 +4,12 @@ import { CommandPalette } from './components/shell/CommandPalette';
 import { ToastProvider } from './components/ui/Toast';
 import { ServerHubProvider, useServerHub } from './context/ServerHubContext';
 import { AlertsPage } from './pages/AlertsPage';
+import { ApiClientPage } from './pages/ApiClientPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { DoctorPage } from './pages/DoctorPage';
 import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import { FilesPage } from './pages/FilesPage';
+import { GitPage } from './pages/GitPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { LogsPage } from './pages/LogsPage';
 import { McpPage } from './pages/McpPage';
@@ -45,6 +48,12 @@ function ActiveRouteView() {
         return <PortsPage />;
       case 'files':
         return <FilesPage />;
+      case 'git':
+        return <GitPage />;
+      case 'doctor':
+        return <DoctorPage />;
+      case 'api-client':
+        return <ApiClientPage />;
       case 'terminal':
         return <TerminalPage />;
       case 'remote':

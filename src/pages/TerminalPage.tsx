@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Columns2, Plus, Rows2, Square, Trash2, X } from 'lucide-react';
 import type { AppSettings } from '../shared/types';
 import { api } from '../lib/api';
+import { apiUrl } from '../lib/apiBase';
 import { useServerHub } from '../context/ServerHubContext';
 import { Button } from '../components/ui/Primitives';
 import { useToast } from '../components/ui/Toast';
@@ -188,7 +189,7 @@ export function TerminalPage() {
 
   const attachStream = useCallback((id: string) => {
     if (streamsRef.current.has(id)) return;
-    const es = new EventSource(`/api/terminal/sessions/${id}/stream`);
+    const es = new EventSource(apiUrl(`/api/terminal/sessions/${id}/stream`));
     es.addEventListener('data', (ev) => {
       try {
         const chunk = JSON.parse((ev as MessageEvent).data) as string;
@@ -272,7 +273,7 @@ export function TerminalPage() {
   const secondaryTab = tabs.length > 1 ? tabs.find((t) => t.id !== activeTab?.id) : undefined;
 
   return (
-    <div className="space-y-4 flex flex-col h-[calc(100vh-7.5rem)]">
+    <div className="space-y-4 flex flex-col h-[calc(100vh-12rem)] min-h-[380px]">
       <div className="flex flex-wrap items-start justify-between gap-4 shrink-0">
         <div>
           <h1 className="page-title">Terminal</h1>
@@ -334,7 +335,7 @@ export function TerminalPage() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveId(t.id)}
-                className="h-full px-3 cursor-pointer rounded-l-lg focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+                className="apple-btn h-full px-3 cursor-pointer rounded-l-lg focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
               >
                 {t.title}
               </button>
@@ -343,7 +344,7 @@ export function TerminalPage() {
                   type="button"
                   aria-label={`Close ${t.title}`}
                   onClick={() => closeTab(t.id)}
-                  className="pr-2.5 pl-1 h-full text-muted hover:text-primary cursor-pointer rounded-r-lg focus-visible:outline-2 focus-visible:outline-accent"
+                  className="apple-btn apple-btn-ghost pr-2.5 pl-1 h-full text-muted hover:text-primary cursor-pointer rounded-r-lg focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   <X className="w-3 h-3" />
                 </button>

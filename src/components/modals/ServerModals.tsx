@@ -657,7 +657,7 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
                   type="button"
                   aria-label={`Remove row ${idx + 1}`}
                   onClick={() => setter((prev) => prev.filter((r) => r.key !== row.key))}
-                  className="p-1.5 rounded-md text-muted hover:text-error hover:bg-error/10 cursor-pointer"
+                  className="apple-btn apple-btn-ghost p-1.5 rounded-lg text-muted hover:text-error hover:bg-error/10 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

@@ -1,16 +1,16 @@
 import type { AppSettings, RouteId } from './types';
 
-export const DEFAULT_ACCENT_COLOR = '#14B8A6';
+export const DEFAULT_ACCENT_COLOR = '#FF2D55';
 
 export const ACCENT_SWATCHES = [
+  { id: 'crimson', name: 'Crimson', value: '#FF2D55' },
+  { id: 'apple-blue', name: 'Blue', value: '#0A84FF' },
   { id: 'teal', name: 'Teal', value: '#14B8A6' },
-  { id: 'sky', name: 'Sky', value: '#0EA5E9' },
   { id: 'indigo', name: 'Indigo', value: '#6366F1' },
   { id: 'violet', name: 'Violet', value: '#8B5CF6' },
-  { id: 'emerald', name: 'Emerald', value: '#10B981' },
+  { id: 'emerald', name: 'Emerald', value: '#30D158' },
   { id: 'amber', name: 'Amber', value: '#F59E0B' },
-  { id: 'rose', name: 'Rose', value: '#F43F5E' },
-  { id: 'slate', name: 'Slate', value: '#94A3B8' },
+  { id: 'slate', name: 'Graphite', value: '#94A3B8' },
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     accentColor: DEFAULT_ACCENT_COLOR,
     density: 'comfortable',
     fontSize: 14,
+    zoomPercent: 100,
     monoFont: 'jetbrains',
     sidebarWidth: 'default',
     reducedMotion: false,
@@ -115,6 +116,27 @@ export const DEFAULT_SETTINGS: AppSettings = {
     ollamaModel: 'llama3.2',
     webhookUrl: '',
   },
+  developerMode: {
+    enabled: false,
+    preferNativeTauriBridge: true,
+    showIpcDiagnostics: false,
+    verboseBridgeLogging: false,
+  },
+  git: {
+    defaultBranchName: 'main',
+    defaultAuthorName: 'ServerHub Developer',
+    defaultAuthorEmail: 'dev@serverhub.local',
+    autoFetchMinutes: 0,
+    stampLogsWithCommit: true,
+    preCommitCommand: '',
+  },
+  apiClient: {
+    timeoutMs: 12000,
+    maxResponseBytes: 2_097_152,
+    followRedirects: true,
+    saveHistory: true,
+    redactSecretsInHistory: true,
+  },
 };
 
 export const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string }> = {
@@ -149,6 +171,18 @@ export const ROUTE_TITLES: Record<RouteId, { title: string; subtitle: string }> 
   files: {
     title: 'Files',
     subtitle: 'Workspace-scoped directory tree, previews, and quick file operations.',
+  },
+  git: {
+    title: 'Git Manager',
+    subtitle: 'Repositories, diffs, branches, stashes, worktrees, and AI commit workflows.',
+  },
+  doctor: {
+    title: 'Server Doctor',
+    subtitle: 'Automated runtime diagnostics, one-click fixes, and chronological incident timeline.',
+  },
+  'api-client': {
+    title: 'API Client & Webhooks',
+    subtitle: 'Built-in HTTP testing workspace, environment substitution, and live webhook inspector.',
   },
   terminal: {
     title: 'Terminal',

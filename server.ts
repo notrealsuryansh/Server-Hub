@@ -4,15 +4,18 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { createServer as createViteServer } from 'vite';
 import { DEFAULT_SETTINGS } from './src/shared/defaults';
 import type {
   AppSettings,
+  ApiCollectionItem,
+  ApiRequestDraft,
+  DoctorFixAction,
   EnvVariable,
   HostMetricsSnapshot,
   ManagedServer,
   RemoteServer,
   ServerGroup,
+  ServerRepoLink,
 } from './src/shared/types';
 import {
   createWorkspaceDirectory,
@@ -42,12 +45,111 @@ import {
   verifyMcpBearerToken,
   type McpDeps,
 } from './server/mcpServer';
+import {
+  addGitRemote,
+  branchGitAction,
+  cloneGitRepo,
+  commitGitChanges,
+  createGitTag,
+  createGitWorktree,
+  deleteGitTag,
+  discardGitFileChanges,
+  discoverGitRepos,
+  explainDiffWithAi,
+  fetchGitRepo,
+  findNextFreePort,
+  generateAiCommitMessage,
+  getGitBlame,
+  getGitCommitHistory,
+  getGitDiff,
+  getRepoHeadQuick,
+  getRepoStatus,
+  initGitRepo,
+  isGitAvailable,
+  listGitBranches,
+  listGitRemotes,
+  listGitStashes,
+  listGitTags,
+  listGitWorktrees,
+  pullGitRepo,
+  pushGitRepo,
+  readGitignore,
+  removeGitRemote,
+  removeGitWorktree,
+  resolveGitConflict,
+  rollbackGitVersion,
+  stageGitFiles,
+  stashGitAction,
+  unstageGitFiles,
+  writeGitignore,
+} from './server/gitService';
+import {
+  applyDoctorFix,
+  diagnoseIncidentWithAi,
+  runServerDoctor,
+} from './server/doctorService';
+import {
+  buildWebhookEvent,
+  executeApiRequest,
+  parseCurlCommand,
+  parseOpenApiSpec,
+} from './server/apiClientService';
 
 const execFileAsync = promisify(execFile);
 
+function resolveServerPort(): number {
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const envPort = Number(process.env.SERVERHUB_PORT || process.env.PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+function isAllowedDesktopOrigin(origin: string): boolean {
+  if (!origin) return false;
+  return (
+    origin === 'tauri://localhost' ||
+    origin === 'http://tauri.localhost' ||
+    origin === 'https://tauri.localhost' ||
+    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)
+  );
+}
+
 async function bootstrap() {
+  const bootStartedAt = Date.now();
+  let startupMs = 0;
+  const isSidecar = process.env.SERVERHUB_SIDECAR === '1' || process.argv.includes('--sidecar');
+  const PORT = resolveServerPort();
   const app = express();
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && isAllowedDesktopOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use('/api/webhooks/ingest', express.text({ type: '*/*', limit: '512kb' }));
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      mode: isSidecar ? 'sidecar' : 'server',
+      port: PORT,
+      startupMs,
+    });
+  });
 
   const store = new LocalStore();
   const processManager = new ProcessManager(store);
@@ -61,26 +163,45 @@ async function bootstrap() {
   let latestMetrics: HostMetricsSnapshot = await collectHostMetrics();
   // Warm up second CPU sample immediately after 200ms so initial UI render has live delta
   setTimeout(async () => {
-    latestMetrics = await collectHostMetrics();
-    store.recordMetricPoint(latestMetrics);
+    try {
+      latestMetrics = await collectHostMetrics();
+      store.recordMetricPoint(latestMetrics);
+    } catch (err) {
+      console.warn('Initial metrics warmup failed:', err);
+    }
   }, 250);
 
   let lastThresholdAlertAt = 0;
 
   const sseClients = new Set<express.Response>();
   function broadcastEvent(event: string, data: unknown) {
+    if (sseClients.size === 0) return;
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of sseClients) {
-      res.write(payload);
+      if (res.writableEnded || res.destroyed) {
+        sseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(payload);
+      } catch {
+        sseClients.delete(res);
+      }
     }
   }
 
   processManager.onLog((entry) => broadcastEvent('log', entry));
   processManager.onStateChange(() => broadcastEvent('servers', processManager.listServers()));
+  processManager.onIncident((inc) => broadcastEvent('incident', inc));
 
   // Background host metrics & threshold monitor
   const metricsInterval = setInterval(async () => {
     try {
+      const settings = store.getSettings();
+      if (!settings.metrics.backgroundMonitoring && sseClients.size === 0) {
+        return;
+      }
+
       latestMetrics = await collectHostMetrics();
       store.recordMetricPoint(latestMetrics);
 
@@ -90,7 +211,6 @@ async function bootstrap() {
         processManager.syncProcessTelemetry(procs);
       }
 
-      const settings = store.getSettings();
       if (settings.notifications.thresholdAlerts) {
         const now = Date.now();
         const cooldownMs = (settings.notifications.cooldownSeconds || 60) * 1000;
@@ -357,18 +477,607 @@ async function bootstrap() {
     res.json(result);
   });
 
-  app.get('/api/git/status', async (_req, res) => {
+  app.get('/api/git/status', async (req, res) => {
     try {
-      const { stdout } = await execFileAsync('git', ['status', '--short', '--branch'], {
-        cwd: WORKSPACE_ROOT,
-        timeout: 2000,
+      const repoPath = typeof req.query.repoPath === 'string' && req.query.repoPath.trim() ? req.query.repoPath.trim() : '.';
+      const available = await isGitAvailable();
+      if (!available) {
+        res.json({ available: false, branch: null, changes: [], status: null });
+        return;
+      }
+      const status = await getRepoStatus(repoPath);
+      res.json({
+        available: true,
+        branch: status.branch,
+        changes: status.changes.map((c) => `${c.indexStatus}${c.worktreeStatus} ${c.path}`),
+        status,
       });
-      const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
-      const branchLine = lines[0]?.startsWith('## ') ? lines[0].slice(3) : 'unknown';
-      res.json({ available: true, branch: branchLine, changes: lines.slice(1) });
     } catch {
-      res.json({ available: false, branch: null, changes: [] });
+      res.json({ available: false, branch: null, changes: [], status: null });
     }
+  });
+
+  app.get('/api/git/repos', async (_req, res) => {
+    try {
+      const available = await isGitAvailable();
+      const repos = available ? await discoverGitRepos(processManager.listServers()) : [];
+      res.json({ available, repos, links: store.listServerRepoLinks() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to discover repositories.' });
+    }
+  });
+
+  app.post('/api/git/clone', async (req, res) => {
+    try {
+      const { url = '', targetDir = '' } = req.body as { url?: string; targetDir?: string };
+      const out = await cloneGitRepo(url, targetDir);
+      res.status(201).json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Clone failed.' });
+    }
+  });
+
+  app.post('/api/git/init', async (req, res) => {
+    try {
+      const { targetDir = '.', defaultBranch } = req.body as { targetDir?: string; defaultBranch?: string };
+      const branch = defaultBranch || store.getSettings().git.defaultBranchName || 'main';
+      const out = await initGitRepo(targetDir, branch);
+      res.status(201).json({ ok: true, ...out });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Git init failed.' });
+    }
+  });
+
+  app.post('/api/git/stage', async (req, res) => {
+    try {
+      const { repoPath = '.', files = [], all = false } = req.body as { repoPath?: string; files?: string[]; all?: boolean };
+      await stageGitFiles(repoPath, files, Boolean(all));
+      res.json({ ok: true, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Stage failed.' });
+    }
+  });
+
+  app.post('/api/git/unstage', async (req, res) => {
+    try {
+      const { repoPath = '.', files = [], all = false } = req.body as { repoPath?: string; files?: string[]; all?: boolean };
+      await unstageGitFiles(repoPath, files, Boolean(all));
+      res.json({ ok: true, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unstage failed.' });
+    }
+  });
+
+  app.post('/api/git/discard', async (req, res) => {
+    try {
+      const { repoPath = '.', filePath = '', untracked = false } = req.body as {
+        repoPath?: string;
+        filePath?: string;
+        untracked?: boolean;
+      };
+      await discardGitFileChanges(repoPath, filePath, Boolean(untracked));
+      res.json({ ok: true, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Discard failed.' });
+    }
+  });
+
+  app.get('/api/git/diff', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      const filePath = typeof req.query.filePath === 'string' && req.query.filePath ? req.query.filePath : undefined;
+      const staged = req.query.staged === '1';
+      const commitHash = typeof req.query.commitHash === 'string' && req.query.commitHash ? req.query.commitHash : undefined;
+      const diff = await getGitDiff(repoPath, { filePath, staged, commitHash });
+      res.json({ diff });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to compute diff.' });
+    }
+  });
+
+  app.post('/api/git/commit', async (req, res) => {
+    try {
+      const { repoPath = '.', message = '', amend = false } = req.body as {
+        repoPath?: string;
+        message?: string;
+        amend?: boolean;
+      };
+      const gitCfg = store.getSettings().git;
+      const out = await commitGitChanges(repoPath, {
+        message,
+        amend: Boolean(amend),
+        authorName: gitCfg.defaultAuthorName,
+        authorEmail: gitCfg.defaultAuthorEmail,
+        preCommitCommand: gitCfg.preCommitCommand,
+      });
+      res.json({ ok: true, ...out, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Commit failed.' });
+    }
+  });
+
+  app.post('/api/git/ai-commit-message', async (req, res) => {
+    try {
+      const { repoPath = '.' } = req.body as { repoPath?: string };
+      const { ollamaUrl, ollamaModel } = store.getSettings().integrations;
+      const result = await generateAiCommitMessage(repoPath, ollamaUrl, ollamaModel);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to generate commit message.' });
+    }
+  });
+
+  app.post('/api/git/ai-explain-diff', async (req, res) => {
+    try {
+      const { repoPath = '.', filePath } = req.body as { repoPath?: string; filePath?: string };
+      const { ollamaUrl, ollamaModel } = store.getSettings().integrations;
+      const result = await explainDiffWithAi(repoPath, filePath, ollamaUrl, ollamaModel);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to explain diff.' });
+    }
+  });
+
+  app.get('/api/git/branches', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ branches: await listGitBranches(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to list branches.' });
+    }
+  });
+
+  app.post('/api/git/branches/action', async (req, res) => {
+    try {
+      const { repoPath = '.', action, name, newName, fromRef, force } = req.body as {
+        repoPath?: string;
+        action: 'create' | 'switch' | 'rename' | 'delete' | 'merge' | 'rebase';
+        name?: string;
+        newName?: string;
+        fromRef?: string;
+        force?: boolean;
+      };
+      const out = await branchGitAction(repoPath, action, { name, newName, fromRef, force });
+      res.json({ ok: true, ...out, branches: await listGitBranches(repoPath), status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Branch operation failed.' });
+    }
+  });
+
+  app.post('/api/git/fetch', async (req, res) => {
+    try {
+      const { repoPath = '.' } = req.body as { repoPath?: string };
+      const out = await fetchGitRepo(repoPath);
+      res.json({ ok: true, ...out, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Fetch failed.' });
+    }
+  });
+
+  app.post('/api/git/pull', async (req, res) => {
+    try {
+      const { repoPath = '.' } = req.body as { repoPath?: string };
+      const out = await pullGitRepo(repoPath);
+      let restartedServerIds: string[] = [];
+      if (out.updated) {
+        restartedServerIds = await processManager.restartServersByRepoPath(repoPath);
+      }
+      res.json({ ok: true, ...out, restartedServerIds, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Pull failed.' });
+    }
+  });
+
+  app.post('/api/git/push', async (req, res) => {
+    try {
+      const { repoPath = '.', remote, branch } = req.body as { repoPath?: string; remote?: string; branch?: string };
+      const out = await pushGitRepo(repoPath, remote, branch);
+      res.json({ ok: true, ...out, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Push failed.' });
+    }
+  });
+
+  app.get('/api/git/stashes', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ stashes: await listGitStashes(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to list stashes.' });
+    }
+  });
+
+  app.post('/api/git/stashes/action', async (req, res) => {
+    try {
+      const { repoPath = '.', action, message, index, includeUntracked } = req.body as {
+        repoPath?: string;
+        action: 'push' | 'apply' | 'pop' | 'drop';
+        message?: string;
+        index?: number;
+        includeUntracked?: boolean;
+      };
+      const out = await stashGitAction(repoPath, action, { message, index, includeUntracked });
+      res.json({ ok: true, ...out, stashes: await listGitStashes(repoPath), status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Stash action failed.' });
+    }
+  });
+
+  app.post('/api/git/resolve-conflict', async (req, res) => {
+    try {
+      const { repoPath = '.', filePath = '', strategy = 'ours' } = req.body as {
+        repoPath?: string;
+        filePath?: string;
+        strategy?: 'ours' | 'theirs';
+      };
+      await resolveGitConflict(repoPath, filePath, strategy);
+      res.json({ ok: true, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Conflict resolution failed.' });
+    }
+  });
+
+  app.get('/api/git/remotes', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ remotes: await listGitRemotes(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to list remotes.' });
+    }
+  });
+
+  app.post('/api/git/remotes', async (req, res) => {
+    try {
+      const { repoPath = '.', name = '', url = '' } = req.body as { repoPath?: string; name?: string; url?: string };
+      await addGitRemote(repoPath, name, url);
+      res.status(201).json({ ok: true, remotes: await listGitRemotes(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add remote.' });
+    }
+  });
+
+  app.delete('/api/git/remotes/:name', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      await removeGitRemote(repoPath, req.params.name);
+      res.json({ ok: true, remotes: await listGitRemotes(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to remove remote.' });
+    }
+  });
+
+  app.get('/api/git/tags', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ tags: await listGitTags(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to list tags.' });
+    }
+  });
+
+  app.post('/api/git/tags', async (req, res) => {
+    try {
+      const { repoPath = '.', name = '', message } = req.body as { repoPath?: string; name?: string; message?: string };
+      await createGitTag(repoPath, name, message);
+      res.status(201).json({ ok: true, tags: await listGitTags(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create tag.' });
+    }
+  });
+
+  app.delete('/api/git/tags/:name', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      await deleteGitTag(repoPath, req.params.name);
+      res.json({ ok: true, tags: await listGitTags(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete tag.' });
+    }
+  });
+
+  app.get('/api/git/gitignore', (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ content: readGitignore(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to read .gitignore.' });
+    }
+  });
+
+  app.post('/api/git/gitignore', (req, res) => {
+    try {
+      const { repoPath = '.', content = '' } = req.body as { repoPath?: string; content?: string };
+      writeGitignore(repoPath, content);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to write .gitignore.' });
+    }
+  });
+
+  app.get('/api/git/blame', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      const filePath = typeof req.query.filePath === 'string' ? req.query.filePath : '';
+      res.json({ lines: await getGitBlame(repoPath, filePath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to inspect blame.' });
+    }
+  });
+
+  app.get('/api/git/history', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      const limit = Number(req.query.limit) || 40;
+      res.json({ commits: await getGitCommitHistory(repoPath, limit) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to load commit history.' });
+    }
+  });
+
+  app.post('/api/git/rollback', async (req, res) => {
+    try {
+      const { repoPath = '.', commitHash = '', mode = 'checkout' } = req.body as {
+        repoPath?: string;
+        commitHash?: string;
+        mode?: 'checkout' | 'revert';
+      };
+      const out = await rollbackGitVersion(repoPath, commitHash, mode);
+      res.json({ ok: true, ...out, status: await getRepoStatus(repoPath) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Rollback failed.' });
+    }
+  });
+
+  app.get('/api/git/worktrees', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      res.json({ worktrees: await listGitWorktrees(repoPath, processManager.listServers()) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to list worktrees.' });
+    }
+  });
+
+  app.post('/api/git/worktrees', async (req, res) => {
+    try {
+      const {
+        repoPath = '.',
+        branch = '',
+        targetDir = '',
+        createNewBranch = false,
+        createServer = false,
+        serverName,
+        serverCommand,
+        serverRuntime,
+        preferredPort,
+      } = req.body as {
+        repoPath?: string;
+        branch?: string;
+        targetDir?: string;
+        createNewBranch?: boolean;
+        createServer?: boolean;
+        serverName?: string;
+        serverCommand?: string;
+        serverRuntime?: ManagedServer['runtime'];
+        preferredPort?: number;
+      };
+      const created = await createGitWorktree(repoPath, branch, targetDir, Boolean(createNewBranch));
+      let createdServer: ManagedServer | null = null;
+      if (createServer) {
+        const existingServers = processManager.listServers();
+        const usedPorts = new Set<number>(
+          existingServers.filter((s) => s.port).map((s) => s.port as number)
+        );
+        const port = findNextFreePort(usedPorts, preferredPort || 3200);
+        const id = crypto.randomUUID();
+        const now = new Date().toISOString();
+        store.upsertServerConfig({
+          id,
+          name: serverName?.trim() || `${branch} Server`,
+          runtime: serverRuntime || 'node',
+          command: serverCommand?.trim() || 'npm run dev',
+          cwd: created.relativePath,
+          port,
+          groupId: null,
+          autoRestart: false,
+          ramLimitMb: 1024,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const list = processManager.listServers();
+        createdServer = list.find((s) => s.id === id) || null;
+        broadcastEvent('servers', list);
+      }
+      res.status(201).json({
+        ok: true,
+        ...created,
+        createdServer,
+        worktrees: await listGitWorktrees(repoPath, processManager.listServers()),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Worktree creation failed.' });
+    }
+  });
+
+  app.delete('/api/git/worktrees', async (req, res) => {
+    try {
+      const repoPath = typeof req.query.repoPath === 'string' ? req.query.repoPath : '.';
+      const worktreePath = typeof req.query.worktreePath === 'string' ? req.query.worktreePath : '';
+      const force = req.query.force === '1';
+      await removeGitWorktree(repoPath, worktreePath, force);
+      res.json({ ok: true, worktrees: await listGitWorktrees(repoPath, processManager.listServers()) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Worktree removal failed.' });
+    }
+  });
+
+  app.get('/api/git/server-link/:serverId', async (req, res) => {
+    try {
+      const server = processManager.listServers().find((s) => s.id === req.params.serverId);
+      if (!server) {
+        res.status(404).json({ error: 'Server not found.' });
+        return;
+      }
+      const link = store.listServerRepoLinks().find((l) => l.serverId === server.id) || null;
+      const head = await getRepoHeadQuick(link?.repoPath || server.cwd);
+      const repoPath = head.repoPath || link?.repoPath || null;
+      const status = repoPath ? await getRepoStatus(repoPath).catch(() => null) : null;
+      const commits = repoPath ? await getGitCommitHistory(repoPath, 15).catch(() => []) : [];
+      const incidents = store.listIncidents(50).filter((i) => i.serverId === server.id);
+      res.json({ link, head, status, commits, incidents });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to inspect server repository.' });
+    }
+  });
+
+  app.put('/api/git/server-link/:serverId', (req, res) => {
+    const body = req.body as Partial<ServerRepoLink>;
+    const link: ServerRepoLink = {
+      serverId: req.params.serverId,
+      repoPath: String(body.repoPath || '.'),
+      restartOnPull: Boolean(body.restartOnPull),
+      lastPulledCommit: body.lastPulledCommit ?? null,
+      updatedAt: new Date().toISOString(),
+    };
+    store.upsertServerRepoLink(link);
+    res.json({ ok: true, link });
+  });
+
+  // Server Doctor & Incident Timeline
+  app.get('/api/doctor/scan', async (_req, res) => {
+    try {
+      const report = await runServerDoctor({ store, processManager, broadcastEvent });
+      res.json({ report });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Doctor scan failed.' });
+    }
+  });
+
+  app.post('/api/doctor/fix', async (req, res) => {
+    try {
+      const fix = req.body as DoctorFixAction;
+      const result = await applyDoctorFix(fix, { store, processManager, broadcastEvent });
+      const report = await runServerDoctor({ store, processManager, broadcastEvent });
+      res.json({ ...result, report });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Auto-fix failed.' });
+    }
+  });
+
+  app.get('/api/incidents', (req, res) => {
+    const limit = Number(req.query.limit) || 100;
+    res.json({ incidents: store.listIncidents(limit) });
+  });
+
+  app.post('/api/incidents/:id/resolve', (req, res) => {
+    store.resolveIncident(req.params.id);
+    res.json({ ok: true, incidents: store.listIncidents(100) });
+  });
+
+  app.post('/api/incidents/:id/diagnose', async (req, res) => {
+    try {
+      const result = await diagnoseIncidentWithAi(req.params.id, { store, processManager });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Diagnosis failed.' });
+    }
+  });
+
+  app.delete('/api/incidents', (_req, res) => {
+    store.clearIncidents();
+    res.json({ ok: true, incidents: [] });
+  });
+
+  // Built-in API Client & Webhook Inspector
+  app.post('/api/api-client/send', async (req, res) => {
+    try {
+      const draft = req.body as ApiRequestDraft;
+      const result = await executeApiRequest(draft, store);
+      res.json({ ...result, history: store.listApiHistory(50) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Request failed.' });
+    }
+  });
+
+  app.post('/api/api-client/import-curl', (req, res) => {
+    try {
+      const { raw = '' } = req.body as { raw?: string };
+      res.json({ draft: parseCurlCommand(raw) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid cURL command.' });
+    }
+  });
+
+  app.post('/api/api-client/import-openapi', (req, res) => {
+    try {
+      const { raw = '', save = true } = req.body as { raw?: string; save?: boolean };
+      const items = parseOpenApiSpec(raw);
+      if (save) {
+        for (const item of items) {
+          store.upsertApiCollectionItem(item);
+        }
+      }
+      res.json({ imported: items.length, items, collections: store.listApiCollections() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid OpenAPI specification.' });
+    }
+  });
+
+  app.get('/api/api-client/collections', (_req, res) => {
+    res.json({ collections: store.listApiCollections(), history: store.listApiHistory(50) });
+  });
+
+  app.post('/api/api-client/collections', (req, res) => {
+    const body = req.body as Partial<ApiCollectionItem>;
+    const now = new Date().toISOString();
+    const item: ApiCollectionItem = {
+      id: body.id || crypto.randomUUID(),
+      folder: String(body.folder || 'General').trim() || 'General',
+      name: String(body.name || 'Saved Request').trim() || 'Saved Request',
+      method: body.method || 'GET',
+      url: String(body.url || '').trim(),
+      params: Array.isArray(body.params) ? body.params : [],
+      headers: Array.isArray(body.headers) ? body.headers : [],
+      bodyMode: body.bodyMode || 'none',
+      bodyText: body.bodyText || '',
+      auth: body.auth || { type: 'none' },
+      envScope: body.envScope || 'global',
+      createdAt: body.createdAt || now,
+      updatedAt: now,
+    };
+    store.upsertApiCollectionItem(item);
+    res.status(201).json({ item, collections: store.listApiCollections() });
+  });
+
+  app.delete('/api/api-client/collections/:id', (req, res) => {
+    store.deleteApiCollectionItem(req.params.id);
+    res.json({ ok: true, collections: store.listApiCollections() });
+  });
+
+  app.delete('/api/api-client/history', (_req, res) => {
+    store.clearApiHistory();
+    res.json({ ok: true, history: [] });
+  });
+
+  app.get('/api/webhooks', (_req, res) => {
+    res.json({ webhooks: store.listWebhooks(100) });
+  });
+
+  app.delete('/api/webhooks', (_req, res) => {
+    store.clearWebhooks();
+    res.json({ ok: true, webhooks: [] });
+  });
+
+  app.all('/api/webhooks/ingest/:channel?', (req, res) => {
+    const channel = req.params.channel || 'default';
+    const rawBody = typeof req.body === 'string'
+      ? req.body
+      : req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0
+      ? JSON.stringify(req.body)
+      : '';
+    const event = buildWebhookEvent(req, channel, rawBody);
+    store.addWebhook(event);
+    broadcastEvent('webhook', event);
+    res.status(200).json({ ok: true, receivedId: event.id, channel: event.channel, receivedAt: event.receivedAt });
   });
 
   // Groups CRUD + Bulk Actions
@@ -924,16 +1633,100 @@ async function bootstrap() {
     res.json({ ok: true, logs: [] });
   });
 
-  // Frontend middleware / static production serve
+  // Measured Runtime & RustJX / Tauri Hybrid Architecture Diagnostics
+  type ToolchainProbe = { id: string; available: boolean; version: string | null };
+  let cachedToolchains: ToolchainProbe[] | null = null;
+
+  async function probeToolchains(force = false): Promise<ToolchainProbe[]> {
+    if (cachedToolchains && !force) return cachedToolchains;
+    const targets: Array<[string, string[]]> = [
+      ['node', ['--version']],
+      ['npm', ['--version']],
+      ['git', ['--version']],
+      ['python3', ['--version']],
+      ['rustc', ['--version']],
+      ['cargo', ['--version']],
+    ];
+    const results = await Promise.all(
+      targets.map(async ([bin, args]) => {
+        try {
+          const { stdout } = await execFileAsync(bin, args, { timeout: 1500 });
+          const line = stdout.trim().split(/\r?\n/)[0] || null;
+          return { id: bin, available: true, version: line };
+        } catch {
+          return { id: bin, available: false, version: null };
+        }
+      })
+    );
+    cachedToolchains = results;
+    return results;
+  }
+
+  app.get('/api/runtime/architecture', async (req, res) => {
+    const force = req.query.refresh === '1';
+    const toolchains = await probeToolchains(force);
+    const mem = process.memoryUsage();
+    const storageStats = store.getStorageStats();
+    const rustjxReady =
+      fs.existsSync(path.resolve(process.cwd(), 'rustjx/Cargo.toml')) &&
+      fs.existsSync(path.resolve(process.cwd(), 'rustjx/src/main.rs'));
+    const tauriReady =
+      fs.existsSync(path.resolve(process.cwd(), 'src-tauri/Cargo.toml')) &&
+      fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/lib.rs'));
+
+    res.json({
+      activeRuntime: 'node-express-vite',
+      nodeVersion: process.version,
+      startupMs,
+      uptimeSeconds: Math.round(process.uptime()),
+      memoryRssMb: Number((mem.rss / 1048576).toFixed(1)),
+      heapUsedMb: Number((mem.heapUsed / 1048576).toFixed(1)),
+      sseClients: sseClients.size,
+      sqlitePath: storageStats.dbPath,
+      sqliteSizeBytes: storageStats.dbSizeBytes,
+      toolchains,
+      scaffolds: {
+        rustjx: {
+          present: rustjxReady,
+          engines: ['v8', 'boa'],
+          staticRoutes: ['/about'],
+        },
+        tauri: {
+          present: tauriReady,
+          version: 'v2',
+        },
+      },
+    });
+  });
+
+  // Frontend middleware / static production serve (skipped when launched as Tauri sidecar unless dist exists)
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
 
   if (isProd) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
+  } else if (isSidecar) {
+    app.get('/', (_req, res) => {
+      res.json({ ok: true, mode: 'sidecar', port: PORT });
+    });
   } else {
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -941,15 +1734,17 @@ async function bootstrap() {
     app.use(vite.middlewares);
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ServerHub listening on http://0.0.0.0:${PORT}`);
+  const bindHost = isSidecar ? '127.0.0.1' : '0.0.0.0';
+  const server = app.listen(PORT, bindHost, () => {
+    startupMs = Date.now() - bootStartedAt;
+    console.log(`ServerHub listening on http://${bindHost}:${PORT} (${startupMs}ms)`);
   });
 
   const cleanup = async () => {
     clearInterval(metricsInterval);
     terminalService.closeAll();
     await processManager.shutdownAll();
+    store.close();
     server.close();
     process.exit(0);
   };

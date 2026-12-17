@@ -1,0 +1,283 @@
+use serde::Serialize;
+use std::net::{TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, RunEvent, State, WebviewWindow,
+};
+use tauri_plugin_shell::{process::CommandChild, ShellExt};
+
+pub struct SidecarState {
+    pub port: u16,
+    pub child: Mutex<Option<CommandChild>>,
+}
+
+#[derive(Serialize)]
+struct TauriRuntimeInfo {
+    runtime: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    app_version: String,
+    window_label: String,
+    backend_url: String,
+}
+
+#[derive(Serialize)]
+struct NativeCommandResult {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn pick_available_port() -> u16 {
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", 3000)) {
+        drop(listener);
+        return 3000;
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or(3000)
+}
+
+#[cfg(not(debug_assertions))]
+fn wait_for_port_ready(port: u16, timeout: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(45));
+    }
+}
+
+#[tauri::command]
+fn get_backend_url(state: State<'_, SidecarState>) -> String {
+    format!("http://127.0.0.1:{}", state.port)
+}
+
+#[tauri::command]
+fn get_tauri_runtime_info(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, SidecarState>,
+) -> TauriRuntimeInfo {
+    TauriRuntimeInfo {
+        runtime: "tauri-v2",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        app_version: app.package_info().version.to_string(),
+        window_label: window.label().to_string(),
+        backend_url: format!("http://127.0.0.1:{}", state.port),
+    }
+}
+
+#[tauri::command]
+fn window_minimize(window: WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: WebviewWindow) -> Result<bool, String> {
+    let is_max = window.is_maximized().map_err(|e| e.to_string())?;
+    if is_max {
+        window.unmaximize().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn window_toggle_fullscreen(window: WebviewWindow) -> Result<bool, String> {
+    let is_fs = window.is_fullscreen().map_err(|e| e.to_string())?;
+    window.set_fullscreen(!is_fs).map_err(|e| e.to_string())?;
+    Ok(!is_fs)
+}
+
+#[tauri::command]
+fn window_close_or_hide(window: WebviewWindow, hide_to_tray: bool) -> Result<(), String> {
+    if hide_to_tray {
+        window.hide().map_err(|e| e.to_string())
+    } else {
+        window.close().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn run_git_native(args: Vec<String>, cwd: String) -> Result<NativeCommandResult, String> {
+    if args.is_empty() {
+        return Err("Git arguments cannot be empty".into());
+    }
+    let output = Command::new("git")
+        .args(&args)
+        .current_dir(&cwd)
+        .output()
+        .map_err(|e| format!("Failed to run git: {}", e))?;
+
+    Ok(NativeCommandResult {
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+    })
+}
+
+#[tauri::command]
+fn detect_runtime_native(binary: String) -> Result<Option<String>, String> {
+    if binary.trim().is_empty()
+        || !binary
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err("Invalid runtime binary name".into());
+    }
+    match Command::new(&binary).arg("--version").output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let err_text = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let line = if !text.is_empty() { text } else { err_text };
+            Ok(Some(line.lines().next().unwrap_or("").to_string()))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn ping_native_bridge(state: State<'_, SidecarState>) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "bridge": "tauri-ipc",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "backendUrl": format!("http://127.0.0.1:{}", state.port)
+    })
+}
+
+fn shutdown_sidecar(app: &AppHandle) {
+    let state = app.state::<SidecarState>();
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(child) = guard.take() {
+            let _ = child.kill();
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let sidecar_port = if cfg!(debug_assertions) {
+        3000
+    } else {
+        pick_available_port()
+    };
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .manage(SidecarState {
+            port: sidecar_port,
+            child: Mutex::new(None),
+        })
+        .setup(move |app| {
+            #[cfg(not(debug_assertions))]
+            {
+                let data_dir = app
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("serverhub"));
+                let _ = std::fs::create_dir_all(&data_dir);
+                let workspace_dir = app
+                    .path()
+                    .home_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."));
+
+                let port_str = sidecar_port.to_string();
+                let sidecar_cmd = app
+                    .shell()
+                    .sidecar("serverhub-backend")
+                    .map_err(|e| format!("Failed to locate ServerHub backend sidecar: {e}"))?
+                    .args(["--sidecar", "--port", &port_str])
+                    .env("NODE_ENV", "production")
+                    .env("SERVERHUB_SIDECAR", "1")
+                    .env("SERVERHUB_PORT", &port_str)
+                    .env("SERVERHUB_DATA_DIR", data_dir.to_string_lossy().as_ref())
+                    .env(
+                        "SERVERHUB_WORKSPACE_ROOT",
+                        workspace_dir.to_string_lossy().as_ref(),
+                    );
+
+                let (_rx, child) = sidecar_cmd
+                    .spawn()
+                    .map_err(|e| format!("Failed to spawn ServerHub backend sidecar: {e}"))?;
+
+                if let Ok(mut guard) = app.state::<SidecarState>().child.lock() {
+                    *guard = Some(child);
+                }
+
+                wait_for_port_ready(sidecar_port, Duration::from_secs(4));
+            }
+
+            let show_item = MenuItem::with_id(app, "show", "Open ServerHub", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit ServerHub", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        shutdown_sidecar(app);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            tray_builder.build(app)?;
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_backend_url,
+            get_tauri_runtime_info,
+            window_minimize,
+            window_toggle_maximize,
+            window_toggle_fullscreen,
+            window_close_or_hide,
+            run_git_native,
+            detect_runtime_native,
+            ping_native_bridge
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building ServerHub Tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            shutdown_sidecar(app_handle);
+        }
+    });
+}

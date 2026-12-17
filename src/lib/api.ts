@@ -1,11 +1,27 @@
 import type {
   ActivityItem,
   AlertItem,
+  ApiCollectionItem,
+  ApiHistoryEntry,
+  ApiRequestDraft,
+  ApiResponseData,
   AppSettings,
   DetectedRuntimeInfo,
+  DoctorFixAction,
+  DoctorReport,
   EnvVariable,
   FileEntry,
+  GitBlameLine,
+  GitBranch,
+  GitCommit,
+  GitRemote,
+  GitRepoSummary,
+  GitStashEntry,
+  GitStatusResult,
+  GitTag,
+  GitWorktree,
   HostMetricsSnapshot,
+  IncidentEvent,
   LogEntry,
   ManagedServer,
   McpConfig,
@@ -15,11 +31,14 @@ import type {
   ProcessInfo,
   RemoteServer,
   ServerGroup,
+  ServerRepoLink,
   StorageStats,
+  WebhookEvent,
 } from '../shared/types';
+import { apiUrl } from './apiBase';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
@@ -134,8 +153,237 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getGitStatus: () =>
-    request<{ available: boolean; branch: string | null; changes: string[] }>('/api/git/status'),
+  getGitStatus: (repoPath = '.') =>
+    request<{ available: boolean; branch: string | null; changes: string[]; status: GitStatusResult | null }>(
+      `/api/git/status?repoPath=${encodeURIComponent(repoPath)}`
+    ),
+  listGitRepos: () =>
+    request<{ available: boolean; repos: GitRepoSummary[]; links: ServerRepoLink[] }>('/api/git/repos'),
+  cloneGitRepo: (url: string, targetDir: string) =>
+    request<{ ok: boolean; repoPath: string; stdout: string }>('/api/git/clone', {
+      method: 'POST',
+      body: JSON.stringify({ url, targetDir }),
+    }),
+  initGitRepo: (targetDir: string, defaultBranch?: string) =>
+    request<{ ok: boolean; repoPath: string }>('/api/git/init', {
+      method: 'POST',
+      body: JSON.stringify({ targetDir, defaultBranch }),
+    }),
+  stageGitFiles: (repoPath: string, files: string[], all = false) =>
+    request<{ ok: boolean; status: GitStatusResult }>('/api/git/stage', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, files, all }),
+    }),
+  unstageGitFiles: (repoPath: string, files: string[], all = false) =>
+    request<{ ok: boolean; status: GitStatusResult }>('/api/git/unstage', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, files, all }),
+    }),
+  discardGitFile: (repoPath: string, filePath: string, untracked = false) =>
+    request<{ ok: boolean; status: GitStatusResult }>('/api/git/discard', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, filePath, untracked }),
+    }),
+  getGitDiff: (repoPath: string, options: { filePath?: string; staged?: boolean; commitHash?: string } = {}) => {
+    const params = new URLSearchParams({ repoPath });
+    if (options.filePath) params.set('filePath', options.filePath);
+    if (options.staged) params.set('staged', '1');
+    if (options.commitHash) params.set('commitHash', options.commitHash);
+    return request<{ diff: string }>(`/api/git/diff?${params.toString()}`);
+  },
+  commitGitChanges: (repoPath: string, message: string, amend = false) =>
+    request<{ ok: boolean; hash: string; summary: string; status: GitStatusResult }>('/api/git/commit', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, message, amend }),
+    }),
+  generateAiCommitMessage: (repoPath: string) =>
+    request<{ source: 'ollama' | 'deterministic'; message: string; statsSummary: string }>(
+      '/api/git/ai-commit-message',
+      { method: 'POST', body: JSON.stringify({ repoPath }) }
+    ),
+  explainGitDiff: (repoPath: string, filePath?: string) =>
+    request<{ source: 'ollama' | 'deterministic'; summary: string }>('/api/git/ai-explain-diff', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, filePath }),
+    }),
+  listGitBranches: (repoPath: string) =>
+    request<{ branches: GitBranch[] }>(`/api/git/branches?repoPath=${encodeURIComponent(repoPath)}`),
+  gitBranchAction: (
+    repoPath: string,
+    action: 'create' | 'switch' | 'rename' | 'delete' | 'merge' | 'rebase',
+    payload: { name?: string; newName?: string; fromRef?: string; force?: boolean }
+  ) =>
+    request<{ ok: boolean; stdout: string; branches: GitBranch[]; status: GitStatusResult }>(
+      '/api/git/branches/action',
+      { method: 'POST', body: JSON.stringify({ repoPath, action, ...payload }) }
+    ),
+  fetchGitRepo: (repoPath: string) =>
+    request<{ ok: boolean; stdout: string; status: GitStatusResult }>('/api/git/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath }),
+    }),
+  pullGitRepo: (repoPath: string) =>
+    request<{
+      ok: boolean;
+      stdout: string;
+      oldCommit: string;
+      newCommit: string;
+      updated: boolean;
+      restartedServerIds: string[];
+      status: GitStatusResult;
+    }>('/api/git/pull', { method: 'POST', body: JSON.stringify({ repoPath }) }),
+  pushGitRepo: (repoPath: string, remote?: string, branch?: string) =>
+    request<{ ok: boolean; stdout: string; status: GitStatusResult }>('/api/git/push', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, remote, branch }),
+    }),
+  listGitStashes: (repoPath: string) =>
+    request<{ stashes: GitStashEntry[] }>(`/api/git/stashes?repoPath=${encodeURIComponent(repoPath)}`),
+  gitStashAction: (
+    repoPath: string,
+    action: 'push' | 'apply' | 'pop' | 'drop',
+    payload: { message?: string; index?: number; includeUntracked?: boolean } = {}
+  ) =>
+    request<{ ok: boolean; stdout: string; stashes: GitStashEntry[]; status: GitStatusResult }>(
+      '/api/git/stashes/action',
+      { method: 'POST', body: JSON.stringify({ repoPath, action, ...payload }) }
+    ),
+  resolveGitConflict: (repoPath: string, filePath: string, strategy: 'ours' | 'theirs') =>
+    request<{ ok: boolean; status: GitStatusResult }>('/api/git/resolve-conflict', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, filePath, strategy }),
+    }),
+  listGitRemotes: (repoPath: string) =>
+    request<{ remotes: GitRemote[] }>(`/api/git/remotes?repoPath=${encodeURIComponent(repoPath)}`),
+  addGitRemote: (repoPath: string, name: string, url: string) =>
+    request<{ ok: boolean; remotes: GitRemote[] }>('/api/git/remotes', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, name, url }),
+    }),
+  removeGitRemote: (repoPath: string, name: string) =>
+    request<{ ok: boolean; remotes: GitRemote[] }>(
+      `/api/git/remotes/${encodeURIComponent(name)}?repoPath=${encodeURIComponent(repoPath)}`,
+      { method: 'DELETE' }
+    ),
+  listGitTags: (repoPath: string) =>
+    request<{ tags: GitTag[] }>(`/api/git/tags?repoPath=${encodeURIComponent(repoPath)}`),
+  createGitTag: (repoPath: string, name: string, message?: string) =>
+    request<{ ok: boolean; tags: GitTag[] }>('/api/git/tags', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, name, message }),
+    }),
+  deleteGitTag: (repoPath: string, name: string) =>
+    request<{ ok: boolean; tags: GitTag[] }>(
+      `/api/git/tags/${encodeURIComponent(name)}?repoPath=${encodeURIComponent(repoPath)}`,
+      { method: 'DELETE' }
+    ),
+  readGitignore: (repoPath: string) =>
+    request<{ content: string }>(`/api/git/gitignore?repoPath=${encodeURIComponent(repoPath)}`),
+  writeGitignore: (repoPath: string, content: string) =>
+    request<{ ok: boolean }>('/api/git/gitignore', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, content }),
+    }),
+  getGitBlame: (repoPath: string, filePath: string) =>
+    request<{ lines: GitBlameLine[] }>(
+      `/api/git/blame?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}`
+    ),
+  getGitHistory: (repoPath: string, limit = 40) =>
+    request<{ commits: GitCommit[] }>(
+      `/api/git/history?repoPath=${encodeURIComponent(repoPath)}&limit=${limit}`
+    ),
+  rollbackGitVersion: (repoPath: string, commitHash: string, mode: 'checkout' | 'revert' = 'checkout') =>
+    request<{ ok: boolean; stdout: string; status: GitStatusResult }>('/api/git/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ repoPath, commitHash, mode }),
+    }),
+  listGitWorktrees: (repoPath: string) =>
+    request<{ worktrees: GitWorktree[] }>(`/api/git/worktrees?repoPath=${encodeURIComponent(repoPath)}`),
+  createGitWorktree: (payload: {
+    repoPath: string;
+    branch: string;
+    targetDir: string;
+    createNewBranch?: boolean;
+    createServer?: boolean;
+    serverName?: string;
+    serverCommand?: string;
+    serverRuntime?: ManagedServer['runtime'];
+    preferredPort?: number;
+  }) =>
+    request<{
+      ok: boolean;
+      worktreePath: string;
+      relativePath: string;
+      createdServer: ManagedServer | null;
+      worktrees: GitWorktree[];
+    }>('/api/git/worktrees', { method: 'POST', body: JSON.stringify(payload) }),
+  removeGitWorktree: (repoPath: string, worktreePath: string, force = false) =>
+    request<{ ok: boolean; worktrees: GitWorktree[] }>(
+      `/api/git/worktrees?repoPath=${encodeURIComponent(repoPath)}&worktreePath=${encodeURIComponent(worktreePath)}&force=${force ? '1' : '0'}`,
+      { method: 'DELETE' }
+    ),
+  getServerRepoLink: (serverId: string) =>
+    request<{
+      link: ServerRepoLink | null;
+      head: { isRepo: boolean; repoPath: string | null; branch: string | null; commitHash: string | null; shortHash: string | null };
+      status: GitStatusResult | null;
+      commits: GitCommit[];
+      incidents: IncidentEvent[];
+    }>(`/api/git/server-link/${serverId}`),
+  saveServerRepoLink: (serverId: string, patch: Partial<ServerRepoLink>) =>
+    request<{ ok: boolean; link: ServerRepoLink }>(`/api/git/server-link/${serverId}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  // Doctor & Incident Timeline
+  runDoctorScan: () => request<{ report: DoctorReport }>('/api/doctor/scan'),
+  applyDoctorFix: (fix: DoctorFixAction) =>
+    request<{ ok: boolean; message: string; report: DoctorReport }>('/api/doctor/fix', {
+      method: 'POST',
+      body: JSON.stringify(fix),
+    }),
+  listIncidents: (limit = 100) => request<{ incidents: IncidentEvent[] }>(`/api/incidents?limit=${limit}`),
+  resolveIncident: (id: string) =>
+    request<{ ok: boolean; incidents: IncidentEvent[] }>(`/api/incidents/${id}/resolve`, { method: 'POST' }),
+  diagnoseIncident: (id: string) =>
+    request<{ source: 'ollama' | 'deterministic'; diagnosis: string; incident: IncidentEvent }>(
+      `/api/incidents/${id}/diagnose`,
+      { method: 'POST' }
+    ),
+  clearIncidents: () => request<{ ok: boolean; incidents: IncidentEvent[] }>('/api/incidents', { method: 'DELETE' }),
+
+  // Built-in API Client & Webhook Inspector
+  sendApiRequest: (draft: ApiRequestDraft) =>
+    request<{ response: ApiResponseData; historyEntry?: ApiHistoryEntry; history: ApiHistoryEntry[] }>(
+      '/api/api-client/send',
+      { method: 'POST', body: JSON.stringify(draft) }
+    ),
+  importCurlCommand: (raw: string) =>
+    request<{ draft: ApiRequestDraft }>('/api/api-client/import-curl', {
+      method: 'POST',
+      body: JSON.stringify({ raw }),
+    }),
+  importOpenApiSpec: (raw: string, save = true) =>
+    request<{ imported: number; items: ApiCollectionItem[]; collections: ApiCollectionItem[] }>(
+      '/api/api-client/import-openapi',
+      { method: 'POST', body: JSON.stringify({ raw, save }) }
+    ),
+  listApiCollections: () =>
+    request<{ collections: ApiCollectionItem[]; history: ApiHistoryEntry[] }>('/api/api-client/collections'),
+  saveApiCollectionItem: (item: Partial<ApiCollectionItem>) =>
+    request<{ item: ApiCollectionItem; collections: ApiCollectionItem[] }>('/api/api-client/collections', {
+      method: 'POST',
+      body: JSON.stringify(item),
+    }),
+  deleteApiCollectionItem: (id: string) =>
+    request<{ ok: boolean; collections: ApiCollectionItem[] }>(`/api/api-client/collections/${id}`, {
+      method: 'DELETE',
+    }),
+  clearApiHistory: () =>
+    request<{ ok: boolean; history: ApiHistoryEntry[] }>('/api/api-client/history', { method: 'DELETE' }),
+  listWebhooks: () => request<{ webhooks: WebhookEvent[] }>('/api/webhooks'),
+  clearWebhooks: () => request<{ ok: boolean; webhooks: WebhookEvent[] }>('/api/webhooks', { method: 'DELETE' }),
 
   listGroups: () => request<{ groups: ServerGroup[] }>('/api/groups'),
   saveGroup: (group: Partial<ServerGroup>) =>
@@ -284,4 +532,23 @@ export const api = {
       body: JSON.stringify({ toolName, args }),
     }),
   clearMcpLogs: () => request<{ ok: boolean; logs: McpLogEntry[] }>('/api/mcp/logs', { method: 'DELETE' }),
+  getRuntimeArchitecture: (refresh = false) =>
+    request<{
+      activeRuntime: string;
+      nodeVersion: string;
+      startupMs: number;
+      uptimeSeconds: number;
+      memoryRssMb: number;
+      heapUsedMb: number;
+      sseClients: number;
+      sqlitePath: string;
+      sqliteSizeBytes: number;
+      toolchains: Array<{ id: string; available: boolean; version: string | null }>;
+      scaffolds: {
+        rustjx: { present: boolean; engines: string[]; staticRoutes: string[] };
+        tauri: { present: boolean; version: string };
+      };
+    }>(`/api/runtime/architecture${refresh ? '?refresh=1' : ''}`),
 };
+
+

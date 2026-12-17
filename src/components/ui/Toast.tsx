@@ -36,7 +36,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ pushToast }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
+      <div className="fixed bottom-24 right-5 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none">
         {toasts.map((t) => {
           const Icon =
             t.kind === 'success'
@@ -53,12 +53,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               ? 'text-warning'
               : t.kind === 'error'
               ? 'text-error'
-              : 'text-accent';
+              : 'text-[var(--accent-text)]';
 
           return (
             <div
               key={t.id}
-              className="pointer-events-auto flex items-start gap-2.5 rounded-2xl border border-border-subtle bg-elevated liquid-glass-panel px-3.5 py-3 shadow-xl"
+              className="pointer-events-auto flex items-start gap-2.5 rounded-2xl border border-border-subtle bg-elevated liquid-glass-panel px-3.5 py-3 shadow-2xl apple-popover-zoom origin-bottom-right"
             >
               <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${color}`} />
               <div className="flex-1 min-w-0">
@@ -69,7 +69,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => dismiss(t.id)}
                 aria-label="Dismiss notification"
-                className="p-0.5 rounded text-muted hover:text-primary cursor-pointer"
+                className="apple-btn apple-btn-ghost p-1 rounded-lg text-muted hover:text-primary cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

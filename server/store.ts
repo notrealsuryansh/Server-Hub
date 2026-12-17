@@ -1,35 +1,169 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults';
 import type {
   ActivityItem,
   AlertItem,
+  ApiCollectionItem,
+  ApiHistoryEntry,
+  ApiRequestDraft,
   AppSettings,
   EnvVariable,
   HostMetricsSnapshot,
+  IncidentEvent,
   ManagedServer,
   McpConfig,
   McpLogEntry,
   RemoteServer,
   ServerGroup,
+  ServerRepoLink,
   StorageStats,
+  WebhookEvent,
 } from '../src/shared/types';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.SERVERHUB_DATA_DIR
+  ? path.resolve(process.env.SERVERHUB_DATA_DIR)
+  : process.env.SERVERHUB_SIDECAR === '1'
+    ? path.join(os.homedir(), '.serverhub', 'data')
+    : path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'serverhub.db');
+
+const SALVAGE_TABLES = [
+  'servers',
+  'groups',
+  'remotes',
+  'env_vars',
+  'alerts',
+  'activities',
+  'settings',
+  'mcp_logs',
+  'git_repo_links',
+  'incidents',
+  'api_collections',
+  'api_history',
+  'webhooks',
+] as const;
 
 export class LocalStore {
   private db: DatabaseSync;
+  private metricWriteCount = 0;
 
   constructor() {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    this.db = new DatabaseSync(DB_PATH);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db = this.openHealthyDatabase();
+    this.configurePragmas(this.db);
     this.initSchema();
+  }
+
+  private configurePragmas(db: DatabaseSync) {
+    db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA wal_autocheckpoint = 200;
+    `);
+  }
+
+  private openHealthyDatabase(): DatabaseSync {
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(DB_PATH);
+      db.exec('PRAGMA busy_timeout = 5000;');
+      const row = db.prepare('PRAGMA integrity_check(1)').get() as
+        | { integrity_check?: string }
+        | undefined;
+      if (row && row.integrity_check === 'ok') {
+        return db;
+      }
+      throw new Error(`SQLite integrity check failed: ${row?.integrity_check || 'unknown'}`);
+    } catch (err) {
+      console.warn(
+        '[ServerHub Store] SQLite integrity issue detected, salvaging readable data and rebuilding database:',
+        err instanceof Error ? err.message : err
+      );
+
+      const salvaged: Record<string, Array<Record<string, unknown>>> = {};
+      if (db) {
+        for (const table of SALVAGE_TABLES) {
+          try {
+            salvaged[table] = db.prepare(`SELECT * FROM ${table}`).all() as Array<
+              Record<string, unknown>
+            >;
+          } catch {
+            salvaged[table] = [];
+          }
+        }
+        try {
+          db.close();
+        } catch {
+          // ignore close errors on damaged handle
+        }
+      }
+
+      for (const suffix of ['-wal', '-shm']) {
+        const walPath = `${DB_PATH}${suffix}`;
+        if (fs.existsSync(walPath)) {
+          fs.rmSync(walPath, { force: true });
+        }
+      }
+      if (fs.existsSync(DB_PATH)) {
+        try {
+          fs.renameSync(DB_PATH, `${DB_PATH}.corrupt.bak`);
+        } catch {
+          fs.rmSync(DB_PATH, { force: true });
+        }
+      }
+
+      const fresh = new DatabaseSync(DB_PATH);
+      this.db = fresh;
+      this.configurePragmas(fresh);
+      this.initSchema();
+
+      try {
+        fresh.exec('BEGIN IMMEDIATE;');
+        for (const table of SALVAGE_TABLES) {
+          const rows = salvaged[table] || [];
+          if (rows.length === 0) continue;
+          const cols = Object.keys(rows[0]);
+          if (cols.length === 0) continue;
+          const placeholders = cols.map(() => '?').join(', ');
+          const stmt = fresh.prepare(
+            `INSERT OR IGNORE INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`
+          );
+          for (const row of rows) {
+            stmt.run(...cols.map((c) => row[c] as string | number | null));
+          }
+        }
+        fresh.exec('COMMIT;');
+      } catch (restoreErr) {
+        try {
+          fresh.exec('ROLLBACK;');
+        } catch {
+          // ignore rollback error
+        }
+        console.warn('[ServerHub Store] Partial salvage error:', restoreErr);
+      }
+
+      return fresh;
+    }
+  }
+
+  close() {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore checkpoint failure on exit
+    }
+    try {
+      this.db.close();
+    } catch {
+      // ignore close failure on exit
+    }
   }
 
   private initSchema() {
@@ -127,6 +261,67 @@ export class LocalStore {
         duration_ms INTEGER NOT NULL,
         summary TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS git_repo_links (
+        server_id TEXT PRIMARY KEY,
+        repo_path TEXT NOT NULL,
+        restart_on_pull INTEGER NOT NULL DEFAULT 0,
+        last_pulled_commit TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS incidents (
+        id TEXT PRIMARY KEY,
+        server_id TEXT,
+        server_name TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        exit_code INTEGER,
+        commit_hash TEXT,
+        branch TEXT,
+        cpu_percent REAL,
+        ram_mb REAL,
+        log_excerpt_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        resolved INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS api_collections (
+        id TEXT PRIMARY KEY,
+        folder TEXT NOT NULL,
+        name TEXT NOT NULL,
+        method TEXT NOT NULL,
+        url TEXT NOT NULL,
+        draft_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS api_history (
+        id TEXT PRIMARY KEY,
+        method TEXT NOT NULL,
+        url TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        latency_ms INTEGER NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS webhooks (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        headers_json TEXT NOT NULL,
+        query_json TEXT NOT NULL,
+        body TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        remote_ip TEXT NOT NULL,
+        received_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -152,6 +347,9 @@ export class LocalStore {
         storage: { ...DEFAULT_SETTINGS.storage, ...parsed.storage, dbPath: './data/serverhub.db' },
         shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...parsed.shortcuts },
         integrations: { ...DEFAULT_SETTINGS.integrations, ...parsed.integrations },
+        developerMode: { ...DEFAULT_SETTINGS.developerMode, ...parsed.developerMode },
+        git: { ...DEFAULT_SETTINGS.git, ...parsed.git },
+        apiClient: { ...DEFAULT_SETTINGS.apiClient, ...parsed.apiClient },
       };
     } catch {
       return structuredClone(DEFAULT_SETTINGS);
@@ -171,6 +369,9 @@ export class LocalStore {
       storage: { ...DEFAULT_SETTINGS.storage, ...(settings.storage || {}), dbPath: './data/serverhub.db' },
       shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...(settings.shortcuts || {}) },
       integrations: { ...DEFAULT_SETTINGS.integrations, ...(settings.integrations || {}) },
+      developerMode: { ...DEFAULT_SETTINGS.developerMode, ...(settings.developerMode || {}) },
+      git: { ...DEFAULT_SETTINGS.git, ...(settings.git || {}) },
+      apiClient: { ...DEFAULT_SETTINGS.apiClient, ...(settings.apiClient || {}) },
     };
     this.db
       .prepare('INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json')
@@ -276,6 +477,7 @@ export class LocalStore {
   deleteServerConfig(id: string) {
     this.db.prepare('DELETE FROM servers WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM env_vars WHERE scope = ?').run(id);
+    this.db.prepare('DELETE FROM git_repo_links WHERE server_id = ?').run(id);
   }
 
   listGroups(): ServerGroup[] {
@@ -499,26 +701,39 @@ export class LocalStore {
   }
 
   recordMetricPoint(m: HostMetricsSnapshot) {
-    this.db
-      .prepare(
-        `INSERT INTO metrics_history (timestamp, cpu_percent, ram_used_mb, ram_total_mb, ram_percent, disk_percent, network_rx_kbps, network_tx_kbps)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        m.timestamp,
-        m.cpuPercent,
-        m.ramUsedMb,
-        m.ramTotalMb,
-        m.ramPercent,
-        m.diskPercent,
-        m.networkRxKbps,
-        m.networkTxKbps
-      );
-    this.db
-      .prepare(
-        'DELETE FROM metrics_history WHERE id NOT IN (SELECT id FROM metrics_history ORDER BY id DESC LIMIT 1800)'
-      )
-      .run();
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO metrics_history (timestamp, cpu_percent, ram_used_mb, ram_total_mb, ram_percent, disk_percent, network_rx_kbps, network_tx_kbps)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          m.timestamp,
+          m.cpuPercent,
+          m.ramUsedMb,
+          m.ramTotalMb,
+          m.ramPercent,
+          m.diskPercent,
+          m.networkRxKbps,
+          m.networkTxKbps
+        );
+      this.metricWriteCount += 1;
+      if (this.metricWriteCount % 30 === 0) {
+        this.db
+          .prepare(
+            'DELETE FROM metrics_history WHERE id <= COALESCE((SELECT id FROM metrics_history ORDER BY id DESC LIMIT 1 OFFSET 1800), -1)'
+          )
+          .run();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('malformed') || msg.includes('disk image')) {
+        console.warn('[ServerHub Store] Rebuilding malformed SQLite store after metric write failure.');
+        this.db = this.openHealthyDatabase();
+      } else {
+        console.warn('[ServerHub Store] Failed to record metric point:', msg);
+      }
+    }
   }
 
   getMetricsHistory(minutes = 60) {
@@ -562,6 +777,9 @@ export class LocalStore {
       envCount: count('env_vars'),
       alertsCount: count('alerts'),
       metricsPointsCount: count('metrics_history'),
+      incidentsCount: count('incidents'),
+      apiCollectionsCount: count('api_collections'),
+      webhooksCount: count('webhooks'),
     };
   }
 
@@ -722,5 +940,302 @@ export class LocalStore {
 
   clearMcpLogs() {
     this.db.prepare('DELETE FROM mcp_logs').run();
+  }
+
+  // Git Server Repo Links
+  listServerRepoLinks(): ServerRepoLink[] {
+    const rows = this.db.prepare('SELECT * FROM git_repo_links').all() as Array<{
+      server_id: string;
+      repo_path: string;
+      restart_on_pull: number;
+      last_pulled_commit: string | null;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      serverId: r.server_id,
+      repoPath: r.repo_path,
+      restartOnPull: Boolean(r.restart_on_pull),
+      lastPulledCommit: r.last_pulled_commit,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertServerRepoLink(link: ServerRepoLink) {
+    this.db
+      .prepare(
+        `INSERT INTO git_repo_links (server_id, repo_path, restart_on_pull, last_pulled_commit, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(server_id) DO UPDATE SET
+           repo_path = excluded.repo_path,
+           restart_on_pull = excluded.restart_on_pull,
+           last_pulled_commit = excluded.last_pulled_commit,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        link.serverId,
+        link.repoPath,
+        link.restartOnPull ? 1 : 0,
+        link.lastPulledCommit,
+        link.updatedAt
+      );
+  }
+
+  // Incidents Timeline
+  listIncidents(limit = 100): IncidentEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM incidents ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: string;
+      server_id: string | null;
+      server_name: string;
+      severity: IncidentEvent['severity'];
+      type: IncidentEvent['type'];
+      title: string;
+      summary: string;
+      exit_code: number | null;
+      commit_hash: string | null;
+      branch: string | null;
+      cpu_percent: number | null;
+      ram_mb: number | null;
+      log_excerpt_json: string;
+      created_at: string;
+      resolved: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      serverId: r.server_id,
+      serverName: r.server_name,
+      severity: r.severity,
+      type: r.type,
+      title: r.title,
+      summary: r.summary,
+      exitCode: r.exit_code,
+      commitHash: r.commit_hash,
+      branch: r.branch,
+      cpuPercent: r.cpu_percent,
+      ramMb: r.ram_mb,
+      logExcerpt: JSON.parse(r.log_excerpt_json || '[]'),
+      createdAt: r.created_at,
+      resolved: Boolean(r.resolved),
+    }));
+  }
+
+  addIncident(inc: IncidentEvent) {
+    this.db
+      .prepare(
+        `INSERT INTO incidents (
+          id, server_id, server_name, severity, type, title, summary,
+          exit_code, commit_hash, branch, cpu_percent, ram_mb, log_excerpt_json, created_at, resolved
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        inc.id,
+        inc.serverId,
+        inc.serverName,
+        inc.severity,
+        inc.type,
+        inc.title,
+        inc.summary,
+        inc.exitCode,
+        inc.commitHash,
+        inc.branch,
+        inc.cpuPercent,
+        inc.ramMb,
+        JSON.stringify(inc.logExcerpt || []),
+        inc.createdAt,
+        inc.resolved ? 1 : 0
+      );
+    this.db
+      .prepare('DELETE FROM incidents WHERE id NOT IN (SELECT id FROM incidents ORDER BY created_at DESC LIMIT 250)')
+      .run();
+  }
+
+  resolveIncident(id: string) {
+    this.db.prepare('UPDATE incidents SET resolved = 1 WHERE id = ?').run(id);
+  }
+
+  clearIncidents() {
+    this.db.prepare('DELETE FROM incidents').run();
+  }
+
+  // API Client Collections & History
+  listApiCollections(): ApiCollectionItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM api_collections ORDER BY folder ASC, updated_at DESC')
+      .all() as Array<{
+      id: string;
+      folder: string;
+      name: string;
+      method: ApiCollectionItem['method'];
+      url: string;
+      draft_json: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+    return rows.map((r) => {
+      const parsed = JSON.parse(r.draft_json || '{}') as Partial<ApiRequestDraft>;
+      return {
+        id: r.id,
+        folder: r.folder,
+        name: r.name,
+        method: r.method,
+        url: r.url,
+        params: Array.isArray(parsed.params) ? parsed.params : [],
+        headers: Array.isArray(parsed.headers) ? parsed.headers : [],
+        bodyMode: parsed.bodyMode || 'none',
+        bodyText: parsed.bodyText || '',
+        auth: parsed.auth || { type: 'none' },
+        envScope: parsed.envScope || 'global',
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    });
+  }
+
+  upsertApiCollectionItem(item: ApiCollectionItem) {
+    const draft: ApiRequestDraft = {
+      name: item.name,
+      method: item.method,
+      url: item.url,
+      params: item.params,
+      headers: item.headers,
+      bodyMode: item.bodyMode,
+      bodyText: item.bodyText,
+      auth: item.auth,
+      envScope: item.envScope,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO api_collections (id, folder, name, method, url, draft_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           folder = excluded.folder,
+           name = excluded.name,
+           method = excluded.method,
+           url = excluded.url,
+           draft_json = excluded.draft_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        item.id,
+        item.folder || 'General',
+        item.name,
+        item.method,
+        item.url,
+        JSON.stringify(draft),
+        item.createdAt,
+        item.updatedAt
+      );
+  }
+
+  deleteApiCollectionItem(id: string) {
+    this.db.prepare('DELETE FROM api_collections WHERE id = ?').run(id);
+  }
+
+  listApiHistory(limit = 50): ApiHistoryEntry[] {
+    const rows = this.db
+      .prepare('SELECT * FROM api_history ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: string;
+      method: ApiHistoryEntry['method'];
+      url: string;
+      status: number;
+      latency_ms: number;
+      size_bytes: number;
+      snapshot_json: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      method: r.method,
+      url: r.url,
+      status: r.status,
+      latencyMs: r.latency_ms,
+      sizeBytes: r.size_bytes,
+      requestSnapshot: JSON.parse(r.snapshot_json || '{}') as ApiRequestDraft,
+      createdAt: r.created_at,
+    }));
+  }
+
+  addApiHistory(entry: ApiHistoryEntry) {
+    this.db
+      .prepare(
+        `INSERT INTO api_history (id, method, url, status, latency_ms, size_bytes, snapshot_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.id,
+        entry.method,
+        entry.url,
+        entry.status,
+        entry.latencyMs,
+        entry.sizeBytes,
+        JSON.stringify(entry.requestSnapshot),
+        entry.createdAt
+      );
+    this.db
+      .prepare('DELETE FROM api_history WHERE id NOT IN (SELECT id FROM api_history ORDER BY created_at DESC LIMIT 100)')
+      .run();
+  }
+
+  clearApiHistory() {
+    this.db.prepare('DELETE FROM api_history').run();
+  }
+
+  // Webhook Inspector
+  listWebhooks(limit = 100): WebhookEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM webhooks ORDER BY received_at DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: string;
+      channel: string;
+      method: string;
+      path: string;
+      headers_json: string;
+      query_json: string;
+      body: string;
+      content_type: string;
+      remote_ip: string;
+      received_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      channel: r.channel,
+      method: r.method,
+      path: r.path,
+      headers: JSON.parse(r.headers_json || '{}'),
+      query: JSON.parse(r.query_json || '{}'),
+      body: r.body,
+      contentType: r.content_type,
+      remoteIp: r.remote_ip,
+      receivedAt: r.received_at,
+    }));
+  }
+
+  addWebhook(ev: WebhookEvent) {
+    this.db
+      .prepare(
+        `INSERT INTO webhooks (id, channel, method, path, headers_json, query_json, body, content_type, remote_ip, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ev.id,
+        ev.channel,
+        ev.method,
+        ev.path,
+        JSON.stringify(ev.headers || {}),
+        JSON.stringify(ev.query || {}),
+        ev.body,
+        ev.contentType,
+        ev.remoteIp,
+        ev.receivedAt
+      );
+    this.db
+      .prepare('DELETE FROM webhooks WHERE id NOT IN (SELECT id FROM webhooks ORDER BY received_at DESC LIMIT 200)')
+      .run();
+  }
+
+  clearWebhooks() {
+    this.db.prepare('DELETE FROM webhooks').run();
   }
 }

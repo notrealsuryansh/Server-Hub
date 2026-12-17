@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Bell,
   Bot,
   Check,
+  Code2,
   Cpu,
   Database,
   Download,
+  GitBranch,
   Globe,
   Info,
   Keyboard,
@@ -16,9 +18,12 @@ import {
   RefreshCw,
   RotateCcw,
   ScrollText,
+  Send,
   SlidersHorizontal,
   Terminal,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ACCENT_SWATCHES, DEFAULT_SETTINGS } from '../shared/defaults';
 import type {
@@ -32,8 +37,15 @@ import type {
 } from '../shared/types';
 import { api } from '../lib/api';
 import { downloadTextFile, formatBytes } from '../lib/format';
+import {
+  getBridgeDiagnostics,
+  getDesktopBridgeInfo,
+  pingDesktopBridge,
+  type BridgeDiagnosticEntry,
+  type TauriRuntimeInfo,
+} from '../lib/tauriBridge';
 import { useServerHub } from '../context/ServerHubContext';
-import { Button, Input, Select, SettingsRow, Switch } from '../components/ui/Primitives';
+import { Button, Input, ListRowsSkeleton, Select, SettingsRow, Skeleton, Switch } from '../components/ui/Primitives';
 import { useToast } from '../components/ui/Toast';
 
 type SettingsCategory =
@@ -45,9 +57,12 @@ type SettingsCategory =
   | 'terminal'
   | 'notifications'
   | 'remote'
+  | 'git'
+  | 'api-client'
   | 'storage'
   | 'shortcuts'
   | 'integrations'
+  | 'developer'
   | 'about';
 
 const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof SlidersHorizontal }> = [
@@ -59,9 +74,12 @@ const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: typeof Slid
   { id: 'terminal', label: 'Terminal', icon: Terminal },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'remote', label: 'Remote Access', icon: Globe },
+  { id: 'git', label: 'Git Manager', icon: GitBranch },
+  { id: 'api-client', label: 'API Client', icon: Send },
   { id: 'storage', label: 'Storage & Database', icon: Database },
   { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
   { id: 'integrations', label: 'Integrations', icon: Plug },
+  { id: 'developer', label: 'Developer Mode', icon: Code2 },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -72,6 +90,7 @@ export function SettingsPage() {
     metrics,
     detectedRuntimes,
     updateSettings,
+    setUiZoom,
     resetSettings,
     refreshAll,
     refreshRuntimes,
@@ -84,6 +103,47 @@ export function SettingsPage() {
   const [testingOllama, setTestingOllama] = useState(false);
   const [ollamaInfo, setOllamaInfo] = useState<{ reachable: boolean; models: string[]; error?: string } | null>(null);
   const [scanningRuntimes, setScanningRuntimes] = useState(false);
+  const [bridgeInfo, setBridgeInfo] = useState<TauriRuntimeInfo | null>(null);
+  const [bridgeLogs, setBridgeLogs] = useState<BridgeDiagnosticEntry[]>([]);
+  const [pingingBridge, setPingingBridge] = useState(false);
+  const [runtimeArch, setRuntimeArch] = useState<Awaited<ReturnType<typeof api.getRuntimeArchitecture>> | null>(null);
+  const [loadingArch, setLoadingArch] = useState(false);
+
+  const loadDeveloperTelemetry = async (refresh = false) => {
+    setLoadingArch(true);
+    try {
+      const [info, arch] = await Promise.all([
+        getDesktopBridgeInfo(),
+        api.getRuntimeArchitecture(refresh),
+      ]);
+      setBridgeInfo(info);
+      setBridgeLogs(getBridgeDiagnostics());
+      setRuntimeArch(arch);
+    } finally {
+      setLoadingArch(false);
+    }
+  };
+
+  useEffect(() => {
+    if (category === 'developer') {
+      void loadDeveloperTelemetry(false);
+    }
+  }, [category, settings.developerMode.preferNativeTauriBridge]);
+
+  const handlePingBridge = async () => {
+    setPingingBridge(true);
+    try {
+      const res = await pingDesktopBridge();
+      setBridgeLogs(getBridgeDiagnostics());
+      pushToast(
+        res.ok ? 'success' : 'warning',
+        `IPC Bridge (${res.transport})`,
+        `${res.detail} (${res.latencyMs} ms)`
+      );
+    } finally {
+      setPingingBridge(false);
+    }
+  };
 
   const patchSection = <K extends keyof AppSettings>(section: K, patch: Partial<AppSettings[K]>) => {
     const next: AppSettings = {
@@ -206,9 +266,9 @@ export function SettingsPage() {
         key={id}
         type="button"
         onClick={() => patchSection('appearance', { theme: id })}
-        className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+        className={`apple-btn rounded-xl border p-3 text-left cursor-pointer ${
           active
-            ? 'border-accent bg-accent/8'
+            ? 'border-accent bg-accent/10 shadow-sm'
             : 'border-border-subtle bg-elevated/35 hover:border-border-strong'
         }`}
       >
@@ -264,9 +324,9 @@ export function SettingsPage() {
                   key={cat.id}
                   type="button"
                   onClick={() => setCategory(cat.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] font-medium text-left transition-colors cursor-pointer ${
+                  className={`apple-btn flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-left cursor-pointer ${
                     active
-                      ? 'bg-elevated text-primary border border-border-subtle'
+                      ? 'liquid-glass-active-pill text-primary'
                       : 'text-secondary hover:text-primary hover:bg-hover/60 border border-transparent'
                   }`}
                 >
@@ -302,6 +362,9 @@ export function SettingsPage() {
                     { value: 'groups', label: 'Groups' },
                     { value: 'logs', label: 'Logs' },
                     { value: 'metrics', label: 'Metrics' },
+                    { value: 'git', label: 'Git Manager' },
+                    { value: 'doctor', label: 'Server Doctor' },
+                    { value: 'api-client', label: 'API Client' },
                     { value: 'terminal', label: 'Terminal' },
                     { value: 'mcp', label: 'MCP Server' },
                   ]}
@@ -466,10 +529,10 @@ export function SettingsPage() {
               <div className="space-y-2.5">
                 <div className="text-[14px] font-medium text-primary">Theme</div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {renderThemeCard('true-black', 'True Black', 'OLED #09090B canvas', '#09090B', '#18181B', '#FAFAFA')}
-                  {renderThemeCard('dark', 'Dark', 'Slate #0F1116 canvas', '#0F1116', '#202430', '#F8FAFC')}
-                  {renderThemeCard('light', 'Light', 'Crisp daylight surface', '#F6F7F9', '#FFFFFF', '#0F172A')}
-                  {renderThemeCard('system', 'System', 'Match OS preference', '#18181B', '#27272A', '#E4E4E7')}
+                  {renderThemeCard('true-black', 'True Black', 'OLED #000000 canvas', '#000000', '#1C1C1E', '#F5F5F7')}
+                  {renderThemeCard('dark', 'Dark', 'Graphite #0C0D10 canvas', '#0C0D10', '#202229', '#F5F5F7')}
+                  {renderThemeCard('light', 'Light', 'Daylight #F2F2F7 canvas', '#F2F2F7', '#FFFFFF', '#1D1D1F')}
+                  {renderThemeCard('system', 'System', 'Match OS preference', '#111113', '#27272A', '#F5F5F7')}
                 </div>
               </div>
 
@@ -480,6 +543,7 @@ export function SettingsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   {ACCENT_SWATCHES.map((sw) => {
                     const active = settings.appearance.accentColor.toLowerCase() === sw.value.toLowerCase();
+                    const lightFill = sw.id === 'teal' || sw.id === 'emerald' || sw.id === 'amber' || sw.id === 'slate';
                     return (
                       <button
                         key={sw.id}
@@ -487,12 +551,14 @@ export function SettingsPage() {
                         title={sw.name}
                         aria-label={`Accent ${sw.name}`}
                         onClick={() => patchSection('appearance', { accentColor: sw.value })}
-                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors hover:brightness-110 cursor-pointer ${
+                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-[filter] hover:brightness-110 cursor-pointer ${
                           active ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface' : ''
                         }`}
                         style={{ backgroundColor: sw.value }}
                       >
-                        {active && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                        {active && (
+                          <Check className={`w-3.5 h-3.5 stroke-[3] ${lightFill ? 'text-[#09090B]' : 'text-white'}`} />
+                        )}
                       </button>
                     );
                   })}
@@ -503,16 +569,17 @@ export function SettingsPage() {
                 label="Interface Density"
                 description="Controls table row height and panel spacing across all operational views."
               >
-                <div className="inline-flex items-center p-1 rounded-lg bg-elevated border border-border-subtle gap-1">
+                <div className="apple-segment-group">
                   {(['compact', 'comfortable', 'spacious'] as DensityMode[]).map((d) => (
                     <button
                       key={d}
                       type="button"
+                      data-active={settings.appearance.density === d}
                       onClick={() => patchSection('appearance', { density: d })}
-                      className={`px-3 py-1 rounded-md text-[12px] font-medium capitalize cursor-pointer transition-colors ${
+                      className={`apple-segment-item px-3 py-1 text-[12px] font-medium capitalize cursor-pointer ${
                         settings.appearance.density === d
-                          ? 'bg-surface text-primary border border-border-subtle'
-                          : 'text-secondary hover:text-primary border border-transparent'
+                          ? 'text-primary'
+                          : 'text-secondary hover:text-primary'
                       }`}
                     >
                       {d}
@@ -523,26 +590,26 @@ export function SettingsPage() {
 
               <SettingsRow
                 label="Sidebar Width"
-                description="Expanded navigation rail width in desktop layouts."
+                description="Default expanded navigation rail width in desktop layouts."
               >
                 <Select
                   ariaLabel="Sidebar Width"
-                  className="w-40"
+                  className="w-44"
                   value={settings.appearance.sidebarWidth}
                   onChange={(v) =>
                     patchSection('appearance', { sidebarWidth: v as AppSettings['appearance']['sidebarWidth'] })
                   }
                   options={[
-                    { value: 'compact', label: 'Compact (212px)' },
-                    { value: 'default', label: 'Default (232px)' },
-                    { value: 'wide', label: 'Wide (260px)' },
+                    { value: 'compact', label: 'Compact (216px)' },
+                    { value: 'default', label: 'Default (236px)' },
+                    { value: 'wide', label: 'Wide (264px)' },
                   ]}
                 />
               </SettingsRow>
 
               <SettingsRow
                 label="Interface Font Size"
-                description="Base UI typography scale (Geist Sans bundled locally)."
+                description="Base UI typography scale (System SF Pro / Geist fallback)."
               >
                 <Select
                   ariaLabel="Interface Font Size"
@@ -555,6 +622,40 @@ export function SettingsPage() {
                     { value: '15', label: '15px (Large)' },
                   ]}
                 />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Interface Zoom"
+                description="Smoothly scale the workspace canvas, typography, and panels (Ctrl+= / Ctrl+- / Ctrl+0)."
+              >
+                <div className="flex items-center gap-2">
+                  <div className="apple-segment-group">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label="Zoom out interface"
+                      disabled={(settings.appearance.zoomPercent || 100) <= 80}
+                      onClick={() => setUiZoom((settings.appearance.zoomPercent || 100) - 10)}
+                      icon={<ZoomOut className="w-3.5 h-3.5" />}
+                    />
+                    <span className="px-2.5 text-[12px] font-mono tabular-nums font-semibold text-primary min-w-[48px] text-center">
+                      {settings.appearance.zoomPercent || 100}%
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label="Zoom in interface"
+                      disabled={(settings.appearance.zoomPercent || 100) >= 130}
+                      onClick={() => setUiZoom((settings.appearance.zoomPercent || 100) + 10)}
+                      icon={<ZoomIn className="w-3.5 h-3.5" />}
+                    />
+                  </div>
+                  {(settings.appearance.zoomPercent || 100) !== 100 && (
+                    <Button size="xs" variant="outline" onClick={() => setUiZoom(100)}>
+                      Reset
+                    </Button>
+                  )}
+                </div>
               </SettingsRow>
 
               <SettingsRow
@@ -603,6 +704,7 @@ export function SettingsPage() {
                     <span>{settings.appearance.theme}</span>
                     <span>{settings.appearance.density}</span>
                     <span>{settings.appearance.fontSize}px</span>
+                    <span>{settings.appearance.zoomPercent || 100}%</span>
                   </div>
                 </div>
                 <div className="rounded-lg border border-border-subtle bg-surface p-3.5 flex items-center justify-between gap-4">
@@ -614,7 +716,7 @@ export function SettingsPage() {
                       <span className="text-muted">14.2 ms</span>
                     </div>
                   </div>
-                  <span className="px-3 py-1.5 rounded-lg bg-accent text-[var(--accent-contrast)] text-[12px] font-medium shrink-0">
+                  <span className="px-3 py-1.5 rounded-xl bg-[var(--accent-fill)] text-[var(--accent-contrast)] text-[12px] font-medium shrink-0">
                     Primary Action
                   </span>
                 </div>
@@ -1568,6 +1670,363 @@ export function SettingsPage() {
             </div>
           )}
 
+          {category === 'git' && (
+            <div>
+              <h2 className="section-title">Git Manager</h2>
+              <p className="text-[13px] text-secondary mt-1 pb-4 border-b border-border-subtle">
+                Default repository commit identity, branch conventions, log stamping, and pre-commit automation.
+              </p>
+
+              <SettingsRow
+                label="Default Initial Branch"
+                description="Branch name created when initializing new Git repositories from ServerHub."
+              >
+                <Input
+                  aria-label="Default Branch Name"
+                  mono
+                  className="w-44"
+                  value={settings.git.defaultBranchName}
+                  onChange={(e) => patchSection('git', { defaultBranchName: e.target.value })}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Default Author Name"
+                description="Git commit author name applied when repository-local user.name is unset."
+              >
+                <Input
+                  aria-label="Default Git Author Name"
+                  className="w-56"
+                  value={settings.git.defaultAuthorName}
+                  onChange={(e) => patchSection('git', { defaultAuthorName: e.target.value })}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Default Author Email"
+                description="Git commit author email applied when repository-local user.email is unset."
+              >
+                <Input
+                  aria-label="Default Git Author Email"
+                  mono
+                  className="w-60"
+                  value={settings.git.defaultAuthorEmail}
+                  onChange={(e) => patchSection('git', { defaultAuthorEmail: e.target.value })}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Auto-Fetch Interval"
+                description="Automatically fetch remote tracking branches on linked repositories."
+              >
+                <Select
+                  ariaLabel="Auto-Fetch Interval"
+                  className="w-44"
+                  value={String(settings.git.autoFetchMinutes)}
+                  onChange={(v) => patchSection('git', { autoFetchMinutes: Number(v) })}
+                  options={[
+                    { value: '0', label: 'Disabled (Manual)' },
+                    { value: '5', label: 'Every 5 minutes' },
+                    { value: '15', label: 'Every 15 minutes' },
+                    { value: '30', label: 'Every 30 minutes' },
+                  ]}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Stamp Server Logs with Commit Hash"
+                description="Attach the active repository HEAD short hash to stdout/stderr log entries for crash regression diffing."
+              >
+                <Switch
+                  checked={settings.git.stampLogsWithCommit}
+                  onChange={(v) => patchSection('git', { stampLogsWithCommit: v })}
+                  ariaLabel="Stamp logs with commit hash"
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Pre-Commit Check Command"
+                description="Optional shell command displayed as pre-flight verification before committing."
+              >
+                <Input
+                  aria-label="Pre-Commit Command"
+                  mono
+                  className="w-60"
+                  placeholder="npm run lint"
+                  value={settings.git.preCommitCommand}
+                  onChange={(e) => patchSection('git', { preCommitCommand: e.target.value })}
+                />
+              </SettingsRow>
+            </div>
+          )}
+
+          {category === 'api-client' && (
+            <div>
+              <h2 className="section-title">API Client & Webhooks</h2>
+              <p className="text-[13px] text-secondary mt-1 pb-4 border-b border-border-subtle">
+                HTTP request timeouts, response payload caps, redirect behavior, and history redaction.
+              </p>
+
+              <SettingsRow
+                label="Request Timeout"
+                description="Maximum duration before outgoing API Client requests abort."
+              >
+                <Select
+                  ariaLabel="API Request Timeout"
+                  className="w-44"
+                  value={String(settings.apiClient.timeoutMs)}
+                  onChange={(v) => patchSection('apiClient', { timeoutMs: Number(v) })}
+                  options={[
+                    { value: '5000', label: '5 seconds' },
+                    { value: '12000', label: '12 seconds' },
+                    { value: '30000', label: '30 seconds' },
+                    { value: '60000', label: '60 seconds' },
+                  ]}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Max Response Payload"
+                description="Truncates oversized HTTP bodies above this threshold to keep the UI responsive."
+              >
+                <Select
+                  ariaLabel="Max Response Payload"
+                  className="w-44"
+                  value={String(settings.apiClient.maxResponseBytes)}
+                  onChange={(v) => patchSection('apiClient', { maxResponseBytes: Number(v) })}
+                  options={[
+                    { value: String(524288), label: '512 KB' },
+                    { value: String(2097152), label: '2 MB (Default)' },
+                    { value: String(5242880), label: '5 MB' },
+                  ]}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Follow HTTP Redirects"
+                description="Automatically follow 3xx Location redirects during request execution."
+              >
+                <Switch
+                  checked={settings.apiClient.followRedirects}
+                  onChange={(v) => patchSection('apiClient', { followRedirects: v })}
+                  ariaLabel="Follow HTTP redirects"
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Persist Request History"
+                description="Save executed requests and latency snapshots to SQLite history."
+              >
+                <Switch
+                  checked={settings.apiClient.saveHistory}
+                  onChange={(v) => patchSection('apiClient', { saveHistory: v })}
+                  ariaLabel="Persist API request history"
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="Redact Secrets in Request History"
+                description="Mask Authorization, Cookie, and API Key headers before saving history rows."
+              >
+                <Switch
+                  checked={settings.apiClient.redactSecretsInHistory}
+                  onChange={(v) => patchSection('apiClient', { redactSecretsInHistory: v })}
+                  ariaLabel="Redact secrets in API history"
+                />
+              </SettingsRow>
+            </div>
+          )}
+
+          {category === 'developer' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-border-subtle">
+                <div>
+                  <h2 className="section-title">Developer Mode</h2>
+                  <p className="text-[13px] text-secondary mt-1">
+                    Tauri v2 desktop bridge diagnostics, IPC latency inspection, and RustJX / Node runtime telemetry.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    loading={loadingArch}
+                    onClick={() => loadDeveloperTelemetry(true)}
+                  >
+                    Refresh
+                  </Button>
+                  <Button size="sm" variant="primary" loading={pingingBridge} onClick={handlePingBridge}>
+                    Test IPC Bridge
+                  </Button>
+                </div>
+              </div>
+
+              <div>
+                <SettingsRow
+                  label="Enable Developer Mode"
+                  description="Unlock runtime architecture inspection, bridge trace logging, and advanced desktop diagnostics."
+                >
+                  <Switch
+                    checked={settings.developerMode.enabled}
+                    onChange={(v) => patchSection('developerMode', { enabled: v })}
+                    ariaLabel="Enable developer mode"
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  label="Prefer Native Tauri v2 Bridge"
+                  description="Route window controls, Git commands, and runtime checks through native Rust IPC when launched inside Tauri."
+                >
+                  <Switch
+                    checked={settings.developerMode.preferNativeTauriBridge}
+                    onChange={(v) => patchSection('developerMode', { preferNativeTauriBridge: v })}
+                    ariaLabel="Prefer native Tauri bridge"
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  label="Show IPC Diagnostics"
+                  description="Capture command latency and transport mode (tauri-ipc vs web-fallback) for bridge calls."
+                >
+                  <Switch
+                    checked={settings.developerMode.showIpcDiagnostics}
+                    onChange={(v) => patchSection('developerMode', { showIpcDiagnostics: v })}
+                    ariaLabel="Show IPC diagnostics"
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  label="Verbose Bridge Logging"
+                  description="Record detailed desktop bridge invocations during debugging sessions."
+                >
+                  <Switch
+                    checked={settings.developerMode.verboseBridgeLogging}
+                    onChange={(v) => patchSection('developerMode', { verboseBridgeLogging: v })}
+                    ariaLabel="Verbose bridge logging"
+                  />
+                </SettingsRow>
+              </div>
+
+              {/* Bridge & Hybrid Runtime Telemetry */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-border-subtle bg-elevated/35 p-4 space-y-2.5">
+                  <div className="text-[13px] font-semibold text-primary">Desktop Bridge Status</div>
+                  {loadingArch && !bridgeInfo ? (
+                    <ListRowsSkeleton rows={3} compact />
+                  ) : (
+                    <div className="space-y-1.5 text-[12px]">
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Active Shell</span>
+                        <span className="font-mono text-primary">{bridgeInfo?.runtime || 'web-express'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Platform / Arch</span>
+                        <span className="font-mono text-primary">
+                          {bridgeInfo ? `${bridgeInfo.os} (${bridgeInfo.arch})` : '—'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Native Tauri IPC</span>
+                        <span className={`font-mono ${bridgeInfo?.ipcAvailable ? 'text-success' : 'text-secondary'}`}>
+                          {bridgeInfo?.ipcAvailable ? 'Connected' : 'Web Express Fallback'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Window Label</span>
+                        <span className="font-mono text-primary">{bridgeInfo?.windowLabel || 'browser-tab'}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-border-subtle bg-elevated/35 p-4 space-y-2.5">
+                  <div className="text-[13px] font-semibold text-primary">Backend & RustJX Architecture</div>
+                  {loadingArch && !runtimeArch ? (
+                    <ListRowsSkeleton rows={3} compact />
+                  ) : (
+                    <div className="space-y-1.5 text-[12px]">
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Active Backend</span>
+                        <span className="font-mono text-primary">{runtimeArch?.activeRuntime || 'node-express-vite'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">Boot / RSS Memory</span>
+                        <span className="font-mono tabular-nums text-primary">
+                          {runtimeArch ? `${runtimeArch.startupMs} ms / ${runtimeArch.memoryRssMb} MB` : '—'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">SSE Subscribers / SQLite</span>
+                        <span className="font-mono tabular-nums text-primary">
+                          {runtimeArch
+                            ? `${runtimeArch.sseClients} clients / ${formatBytes(runtimeArch.sqliteSizeBytes)}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">RustJX & Tauri Scaffolds</span>
+                        <span className="font-mono text-primary">
+                          {runtimeArch
+                            ? `RustJX (${runtimeArch.scaffolds.rustjx.present ? 'ready' : 'missing'}) / Tauri ${runtimeArch.scaffolds.tauri.version}`
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {runtimeArch && (
+                <div className="space-y-2">
+                  <div className="text-[13px] font-medium text-primary">Host Toolchain Availability</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {runtimeArch.toolchains.map((tc) => (
+                      <div
+                        key={tc.id}
+                        className="rounded-lg border border-border-subtle bg-elevated/30 px-3 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-mono font-medium text-primary">{tc.id}</div>
+                          <div className="text-[11px] font-mono text-muted truncate">
+                            {tc.available ? tc.version : 'Not installed'}
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-mono ${tc.available ? 'text-success' : 'text-muted'}`}>
+                          {tc.available ? 'OK' : '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-[13px] font-medium text-primary">Recent IPC Bridge Call Log</div>
+                {bridgeLogs.length === 0 ? (
+                  <div className="rounded-lg border border-border-subtle px-4 py-6 text-center text-[12px] text-muted">
+                    Click &ldquo;Test IPC Bridge&rdquo; or trigger native window controls to inspect call latency and transport routing.
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle max-h-52 overflow-y-auto">
+                    {bridgeLogs.map((entry) => (
+                      <div key={entry.id} className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]">
+                        <div className="min-w-0">
+                          <div className="font-mono text-primary truncate">{entry.command}</div>
+                          <div className="text-muted truncate">{entry.detail}</div>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                          <span className={entry.ok ? 'text-success' : 'text-error'}>{entry.transport}</span>
+                          <span className="text-secondary">{entry.latencyMs} ms</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {category === 'about' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-border-subtle">
@@ -1585,7 +2044,7 @@ export function SettingsPage() {
               <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle text-[13px]">
                 <div className="px-4 py-3 flex justify-between">
                   <span className="text-secondary">Application</span>
-                  <span className="font-medium text-primary">ServerHub Desktop Web</span>
+                  <span className="font-medium text-primary">ServerHub Desktop</span>
                 </div>
                 <div className="px-4 py-3 flex justify-between">
                   <span className="text-secondary">Host Name</span>
@@ -1598,8 +2057,8 @@ export function SettingsPage() {
                   </span>
                 </div>
                 <div className="px-4 py-3 flex justify-between">
-                  <span className="text-secondary">Bundled Fonts</span>
-                  <span className="font-mono text-primary">Geist Variable / JetBrains Mono</span>
+                  <span className="text-secondary">Typography</span>
+                  <span className="font-mono text-primary">System SF Pro / Geist + JetBrains Mono</span>
                 </div>
               </div>
 
@@ -1622,27 +2081,41 @@ export function SettingsPage() {
                   </Button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                  {detectedRuntimes.map((rt) => (
-                    <div
-                      key={rt.id}
-                      className="rounded-lg border border-border-subtle bg-elevated/35 px-3 py-2 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-primary truncate">{rt.label}</div>
-                        <div className="text-[11px] font-mono text-muted truncate">
-                          {rt.available ? rt.version || rt.binary : `${rt.binary} not found`}
-                        </div>
+                {scanningRuntimes ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {Array.from({ length: 6 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-border-subtle bg-elevated/35 px-3 py-2.5 space-y-2"
+                      >
+                        <Skeleton className="h-3.5 w-24" />
+                        <Skeleton className="h-2.5 w-32" />
                       </div>
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          rt.available ? 'bg-success' : 'bg-zinc-600'
-                        }`}
-                        title={rt.available ? 'Installed' : 'Not installed'}
-                      />
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {detectedRuntimes.map((rt) => (
+                      <div
+                        key={rt.id}
+                        className="rounded-lg border border-border-subtle bg-elevated/35 px-3 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-primary truncate">{rt.label}</div>
+                          <div className="text-[11px] font-mono text-muted truncate">
+                            {rt.available ? rt.version || rt.binary : `${rt.binary} not found`}
+                          </div>
+                        </div>
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            rt.available ? 'bg-success' : 'bg-zinc-600'
+                          }`}
+                          title={rt.available ? 'Installed' : 'Not installed'}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

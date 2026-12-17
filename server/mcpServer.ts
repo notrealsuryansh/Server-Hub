@@ -27,6 +27,9 @@ import { detectInstalledRuntimes } from './runtimeDetector';
 import type { LocalStore } from './store';
 import { killOsProcess, listActivePorts, listOsProcesses } from './systemMetrics';
 import type { TerminalService } from './terminalService';
+import { runServerDoctor } from './doctorService';
+import { commitGitChanges, discoverGitRepos, getRepoStatus } from './gitService';
+import { executeApiRequest } from './apiClientService';
 
 export interface McpDeps {
   store: LocalStore;
@@ -789,6 +792,116 @@ const TOOLS: InternalTool[] = [
       deps.broadcastEvent('settings', saved);
       return { settings: saved };
     },
+  },
+
+  // Doctor, Incidents, Git & API Client
+  {
+    name: 'run_server_doctor',
+    category: 'Diagnostics',
+    permission: 'readTelemetry',
+    description: 'Run ServerHub Doctor checks across runtimes, dependencies, ports, environment variables, and recent crashes.',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async (_args, deps) =>
+      runServerDoctor({
+        store: deps.store,
+        processManager: deps.processManager,
+        broadcastEvent: deps.broadcastEvent,
+      }),
+  },
+  {
+    name: 'list_incidents',
+    category: 'Diagnostics',
+    permission: 'readTelemetry',
+    description: 'Fetch chronological crash and launch-failure incidents with Git commit metadata and log excerpts.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', default: 30 } },
+    },
+    handler: async (args, deps) => ({
+      incidents: deps.store.listIncidents(Math.min(100, Math.max(1, Number(args.limit) || 30))),
+    }),
+  },
+  {
+    name: 'git_status',
+    category: 'Git',
+    permission: 'readTelemetry',
+    description: 'Discover Git repositories in the workspace or inspect working tree status for a repository path.',
+    inputSchema: {
+      type: 'object',
+      properties: { repoPath: { type: 'string', description: 'Optional relative repository path' } },
+    },
+    handler: async (args, deps) => {
+      if (typeof args.repoPath === 'string' && args.repoPath.trim()) {
+        return getRepoStatus(args.repoPath.trim());
+      }
+      return { repos: await discoverGitRepos(deps.processManager.listServers()) };
+    },
+  },
+  {
+    name: 'git_commit',
+    category: 'Git',
+    permission: 'manageFiles',
+    description: 'Commit staged changes inside a workspace Git repository.',
+    inputSchema: {
+      type: 'object',
+      required: ['message'],
+      properties: {
+        repoPath: { type: 'string', default: '.' },
+        message: { type: 'string' },
+      },
+    },
+    handler: async (args, deps) => {
+      const settings = deps.store.getSettings().git;
+      return commitGitChanges(typeof args.repoPath === 'string' ? args.repoPath : '.', {
+        message: String(args.message || ''),
+        authorName: settings.defaultAuthorName,
+        authorEmail: settings.defaultAuthorEmail,
+      });
+    },
+  },
+  {
+    name: 'send_api_request',
+    category: 'API Client',
+    permission: 'manageRemotesAndEnv',
+    description: 'Execute an HTTP request from ServerHub with Environment variable interpolation.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], default: 'GET' },
+        url: { type: 'string' },
+        bodyText: { type: 'string', default: '' },
+        envScope: { type: 'string', default: 'global' },
+      },
+    },
+    handler: async (args, deps) =>
+      executeApiRequest(
+        {
+          name: 'MCP Request',
+          method: (args.method as 'GET') || 'GET',
+          url: String(args.url || ''),
+          params: [],
+          headers: [],
+          bodyMode: args.bodyText ? 'json' : 'none',
+          bodyText: typeof args.bodyText === 'string' ? args.bodyText : '',
+          auth: { type: 'none' },
+          envScope: typeof args.envScope === 'string' ? args.envScope : 'global',
+        },
+        deps.store
+      ),
+  },
+  {
+    name: 'list_webhooks',
+    category: 'API Client',
+    permission: 'readTelemetry',
+    description: 'List captured incoming webhook payloads received on /api/webhooks/ingest.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', default: 30 } },
+    },
+    handler: async (args, deps) => ({
+      webhooks: deps.store.listWebhooks(Math.min(100, Math.max(1, Number(args.limit) || 30))),
+    }),
   },
 ];
 

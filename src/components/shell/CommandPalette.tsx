@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bell,
   Blocks,
+  Columns2,
   Contrast,
   Cpu,
   FolderOpen,
@@ -60,6 +61,7 @@ export function CommandPalette() {
     commandPaletteQuery,
     setCommandPaletteQuery,
     setRoute,
+    setWorkbenchOpen,
     setAddServerModalOpen,
     setImportConfigModalOpen,
     setSelectedControlServerId,
@@ -116,6 +118,15 @@ export function CommandPalette() {
 
     const list: CommandAction[] = [
       {
+        id: 'action-toggle-workbench',
+        scope: 'actions',
+        category: 'Workspace',
+        label: 'Toggle Split-View Workbench (Logs + Terminal + Controls)',
+        hint: 'Ctrl+Shift+W',
+        icon: <Columns2 className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () => setWorkbenchOpen((o) => !o),
+      },
+      {
         id: 'action-add-server',
         scope: 'actions',
         category: 'Action',
@@ -138,6 +149,15 @@ export function CommandPalette() {
           setRoute('servers');
           setImportConfigModalOpen(true);
         },
+      },
+      {
+        id: 'action-telegram-alerts',
+        scope: 'actions',
+        category: 'Alerts',
+        label: 'Configure Telegram Bot Alerts & Auto-Heal Rules',
+        hint: 'tg notifications',
+        icon: <Bell className="w-4 h-4 text-[var(--accent-text)]" />,
+        run: () => setRoute('alerts'),
       },
       {
         id: 'action-toggle-theme',
@@ -319,6 +339,7 @@ export function CommandPalette() {
     setAddServerModalOpen,
     setImportConfigModalOpen,
     setRoute,
+    setWorkbenchOpen,
     setSelectedControlServerId,
     settings,
     startServer,

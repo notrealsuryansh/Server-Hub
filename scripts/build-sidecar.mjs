@@ -92,6 +92,7 @@ function main() {
   execFileSync(cmd, args, {
     cwd: ROOT,
     stdio: 'inherit',
+    shell: process.platform === 'win32' && cmd.endsWith('.cmd'),
     env: { ...process.env, NODE_ENV: 'production' },
   });
 

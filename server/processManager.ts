@@ -12,6 +12,7 @@ import type {
   ProcessInfo,
   ServerDependency,
 } from '../src/shared/types';
+import { dispatchAlertNotification } from './alertNotifier';
 import { resolveSafeWorkspacePath } from './fileService';
 import { getRepoHeadQuick } from './gitService';
 import type { LocalStore } from './store';
@@ -299,7 +300,13 @@ export class ProcessManager {
     });
   }
 
-  private emitAlert(severity: AlertItem['severity'], source: string, title: string, message: string) {
+  private emitAlert(
+    severity: AlertItem['severity'],
+    source: string,
+    title: string,
+    message: string,
+    kind: 'crash' | 'threshold' | 'auto-heal' | 'info' = 'crash'
+  ) {
     this.store.addAlert({
       id: crypto.randomUUID(),
       severity,
@@ -308,6 +315,14 @@ export class ProcessManager {
       message,
       createdAt: new Date().toISOString(),
       acknowledged: false,
+    });
+    const settings = this.store.getSettings();
+    void dispatchAlertNotification(settings, {
+      kind,
+      severity,
+      source,
+      title,
+      message,
     });
   }
 
@@ -492,7 +507,8 @@ export class ProcessManager {
             'critical',
             cfg.name,
             'Unexpected server exit',
-            `${cfg.name} terminated with exit code ${code ?? 'null'}.`
+            `${cfg.name} terminated with exit code ${code ?? 'null'}.`,
+            'crash'
           );
         }
         this.recordIncident({
@@ -511,7 +527,49 @@ export class ProcessManager {
         this.recordActivity('error', `${cfg.name} crashed`, `Exit code ${code ?? 'null'}`);
         this.notifyState();
 
-        if (cfg.autoRestart && state.restartCount < settings.processManagement.maxRestartRetries) {
+        // Evaluate custom auto-heal crash rules
+        const now = Date.now();
+        let rulesUpdated = false;
+        let forceRestartByRule = false;
+        const nextRules = (settings.autoHealRules || []).map((rule) => {
+          if (!rule.enabled || rule.trigger !== 'crash') return rule;
+          if (rule.serverId !== 'all' && rule.serverId !== id) return rule;
+          const lastAt = rule.lastTriggeredAt ? Date.parse(rule.lastTriggeredAt) : 0;
+          if (now - lastAt < Math.max(5, rule.cooldownSeconds || 30) * 1000) return rule;
+
+          rulesUpdated = true;
+          this.appendLog(
+            id,
+            cfg.name,
+            cfg.runtime,
+            'WARN',
+            `Auto-Heal rule "${rule.name}" matched crash trigger -> ${rule.action}`,
+            'system'
+          );
+          this.recordActivity('alert', `Auto-Heal: ${rule.name}`, `${cfg.name} · ${rule.action}`);
+          if (rule.notifyTelegram && settings.notifications.telegram?.enabled) {
+            void dispatchAlertNotification(settings, {
+              kind: 'auto-heal',
+              severity: 'warning',
+              source: cfg.name,
+              title: `Auto-Heal Rule Triggered: ${rule.name}`,
+              message: `${cfg.name} crashed (exit ${code ?? 'null'}). Executing action: ${rule.action}.`,
+            });
+          }
+          if (rule.action === 'restart-server') {
+            forceRestartByRule = true;
+          }
+          return {
+            ...rule,
+            lastTriggeredAt: new Date(now).toISOString(),
+            triggerCount: (rule.triggerCount || 0) + 1,
+          };
+        });
+        if (rulesUpdated) {
+          this.store.saveSettings({ ...settings, autoHealRules: nextRules });
+        }
+
+        if ((cfg.autoRestart || forceRestartByRule) && state.restartCount < settings.processManagement.maxRestartRetries) {
           state.restartCount += 1;
           this.appendLog(
             id,

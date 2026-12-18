@@ -1313,6 +1313,35 @@ export function SettingsPage() {
                   }
                 />
               </SettingsRow>
+
+              <SettingsRow
+                label="Telegram Bot (tg) Alerts"
+                description={
+                  settings.notifications.telegram.enabled && settings.notifications.telegram.chatId
+                    ? `Enabled for Chat ID ${settings.notifications.telegram.chatId}`
+                    : 'Send crash, threshold, and Auto-Heal alerts directly to Telegram.'
+                }
+              >
+                <div className="flex items-center gap-2.5">
+                  <Switch
+                    checked={settings.notifications.telegram.enabled}
+                    onChange={(v) =>
+                      patchSection('notifications', {
+                        telegram: { ...settings.notifications.telegram, enabled: v },
+                      })
+                    }
+                    ariaLabel="Enable Telegram Bot alerts"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<Send className="w-3.5 h-3.5" />}
+                    onClick={() => setRoute('alerts')}
+                  >
+                    Configure & Auto-Heal
+                  </Button>
+                </div>
+              </SettingsRow>
             </div>
           )}
 

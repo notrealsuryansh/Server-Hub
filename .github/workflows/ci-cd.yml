@@ -62,6 +62,8 @@ jobs:
           curl -sf http://127.0.0.1:3919/api/health | grep -q '"mode":"sidecar"'
           curl -sf http://127.0.0.1:3919/api/metrics | grep -q '"current"'
           curl -sf http://127.0.0.1:3919/api/servers | grep -q '"servers"'
+          curl -sf http://127.0.0.1:3919/api/docker/status | grep -q '"containers"'
+          curl -sf http://127.0.0.1:3919/api/alerts | grep -q '"alerts"'
 
   docker-verify:
     name: Docker Image Build & Smoke Test
@@ -89,6 +91,8 @@ jobs:
           curl -sf http://127.0.0.1:3930/api/health | grep -q '"ok":true'
           curl -sf http://127.0.0.1:3930/api/metrics | grep -q '"current"'
           curl -sf http://127.0.0.1:3930/api/servers | grep -q '"servers"'
+          curl -sf http://127.0.0.1:3930/api/docker/status | grep -q '"containers"'
+          curl -sf http://127.0.0.1:3930/api/alerts | grep -q '"alerts"'
 
   build-desktop:
     name: Build Universal App (${{ matrix.os_label }})
@@ -129,7 +133,7 @@ jobs:
         if: matrix.runner == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev build-essential curl wget file
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2 xdg-utils build-essential curl wget file
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -158,10 +162,12 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ServerHub {0}', github.ref_name) || '' }}
-          releaseBody: ${{ startsWith(github.ref, 'refs/tags/v') && 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).' || '' }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ServerHub {0}', github.ref_name) || (inputs.release_tag != '' && format('ServerHub {0}', inputs.release_tag)) || '' }}
+          releaseBody: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).' || '' }}
           releaseDraft: true
           prerelease: false
           args: --target ${{ matrix.target }}

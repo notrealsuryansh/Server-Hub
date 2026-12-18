@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Copy,
   Download,
   Edit3,
@@ -35,6 +36,7 @@ import type {
 import { api } from '../lib/api';
 import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
+import { DockerPanel } from '../components/servers/DockerPanel';
 import { ServerFormDialog } from '../components/modals/ServerModals';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { ContextMenu, ResizableSplit } from '../components/ui/DialogAndMenu';
@@ -77,6 +79,7 @@ export function ServersPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'stopped' | 'issue'>('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [runtimeFilter, setRuntimeFilter] = useState('all');
+  const [pageSection, setPageSection] = useState<'processes' | 'docker'>('processes');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'overview' | 'env' | 'logs' | 'repo'>('overview');
@@ -1053,7 +1056,28 @@ export function ServersPage() {
         </div>
       </div>
 
-      {selectedServer ? (
+      <Tabs
+        variant="segmented"
+        activeId={pageSection}
+        onChange={(id) => setPageSection(id as 'processes' | 'docker')}
+        tabs={[
+          {
+            id: 'processes',
+            label: 'Managed Processes',
+            icon: <Server className="w-3.5 h-3.5" />,
+            count: servers.length,
+          },
+          {
+            id: 'docker',
+            label: 'Docker & Compose',
+            icon: <Box className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
+
+      {pageSection === 'docker' ? (
+        <DockerPanel />
+      ) : selectedServer ? (
         <ResizableSplit left={mainContent} right={inspector} initialRightWidth={375} />
       ) : (
         mainContent

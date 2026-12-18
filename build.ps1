@@ -142,8 +142,10 @@ try {
 Write-Step "Building universal Tauri v2 desktop package ($resolvedTriple)"
 if ($hasCargoTauri) {
   & cargo tauri @tauriArgs
+} elseif (Test-Path (Join-Path $RootDir 'node_modules/@tauri-apps/cli')) {
+  & npm exec --yes -- tauri @tauriArgs
 } else {
-  Write-Host 'cargo-tauri not found globally; invoking via npx @tauri-apps/cli...' -ForegroundColor Yellow
+  Write-Host 'cargo-tauri and local @tauri-apps/cli not found; invoking via npx @tauri-apps/cli...' -ForegroundColor Yellow
   & npx --yes @tauri-apps/cli @tauriArgs
 }
 if ($LASTEXITCODE -ne 0) { throw 'Tauri desktop build failed.' }

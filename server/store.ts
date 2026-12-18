@@ -337,12 +337,32 @@ export class LocalStore {
       const parsed = JSON.parse(row.value_json) as Partial<AppSettings>;
       return {
         general: { ...DEFAULT_SETTINGS.general, ...parsed.general },
-        appearance: { ...DEFAULT_SETTINGS.appearance, ...parsed.appearance },
+        appearance: {
+          ...DEFAULT_SETTINGS.appearance,
+          ...parsed.appearance,
+          pinnedRoutes: Array.isArray(parsed.appearance?.pinnedRoutes)
+            ? parsed.appearance.pinnedRoutes
+            : DEFAULT_SETTINGS.appearance.pinnedRoutes,
+        },
         processManagement: { ...DEFAULT_SETTINGS.processManagement, ...parsed.processManagement },
         logs: { ...DEFAULT_SETTINGS.logs, ...parsed.logs },
         metrics: { ...DEFAULT_SETTINGS.metrics, ...parsed.metrics },
         terminal: { ...DEFAULT_SETTINGS.terminal, ...parsed.terminal },
-        notifications: { ...DEFAULT_SETTINGS.notifications, ...parsed.notifications },
+        notifications: {
+          ...DEFAULT_SETTINGS.notifications,
+          ...parsed.notifications,
+          telegram: {
+            ...DEFAULT_SETTINGS.notifications.telegram,
+            ...(parsed.notifications?.telegram || {}),
+            templates: {
+              ...DEFAULT_SETTINGS.notifications.telegram.templates,
+              ...(parsed.notifications?.telegram?.templates || {}),
+            },
+          },
+        },
+        autoHealRules: Array.isArray(parsed.autoHealRules)
+          ? parsed.autoHealRules
+          : DEFAULT_SETTINGS.autoHealRules,
         remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...parsed.remoteAccess },
         storage: { ...DEFAULT_SETTINGS.storage, ...parsed.storage, dbPath: './data/serverhub.db' },
         shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...parsed.shortcuts },
@@ -359,12 +379,32 @@ export class LocalStore {
   saveSettings(settings: AppSettings): AppSettings {
     const merged: AppSettings = {
       general: { ...DEFAULT_SETTINGS.general, ...(settings.general || {}) },
-      appearance: { ...DEFAULT_SETTINGS.appearance, ...(settings.appearance || {}) },
+      appearance: {
+        ...DEFAULT_SETTINGS.appearance,
+        ...(settings.appearance || {}),
+        pinnedRoutes: Array.isArray(settings.appearance?.pinnedRoutes)
+          ? settings.appearance.pinnedRoutes
+          : DEFAULT_SETTINGS.appearance.pinnedRoutes,
+      },
       processManagement: { ...DEFAULT_SETTINGS.processManagement, ...(settings.processManagement || {}) },
       logs: { ...DEFAULT_SETTINGS.logs, ...(settings.logs || {}) },
       metrics: { ...DEFAULT_SETTINGS.metrics, ...(settings.metrics || {}) },
       terminal: { ...DEFAULT_SETTINGS.terminal, ...(settings.terminal || {}) },
-      notifications: { ...DEFAULT_SETTINGS.notifications, ...(settings.notifications || {}) },
+      notifications: {
+        ...DEFAULT_SETTINGS.notifications,
+        ...(settings.notifications || {}),
+        telegram: {
+          ...DEFAULT_SETTINGS.notifications.telegram,
+          ...(settings.notifications?.telegram || {}),
+          templates: {
+            ...DEFAULT_SETTINGS.notifications.telegram.templates,
+            ...(settings.notifications?.telegram?.templates || {}),
+          },
+        },
+      },
+      autoHealRules: Array.isArray(settings.autoHealRules)
+        ? settings.autoHealRules
+        : DEFAULT_SETTINGS.autoHealRules,
       remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...(settings.remoteAccess || {}) },
       storage: { ...DEFAULT_SETTINGS.storage, ...(settings.storage || {}), dbPath: './data/serverhub.db' },
       shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...(settings.shortcuts || {}) },

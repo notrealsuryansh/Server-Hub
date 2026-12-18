@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Cpu,
   FolderOpen,
   GitBranch,
@@ -18,6 +19,7 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   Plus,
   RotateCw,
   ScrollText,
@@ -40,6 +42,7 @@ import {
 } from '../../lib/tauriBridge';
 import { useServerHub } from '../../context/ServerHubContext';
 import { FloatingServerControlBar, TrafficLightControls } from '../ui/LiquidGlass';
+import { SplitWorkbench } from './SplitWorkbench';
 
 interface NavItem {
   id: RouteId;
@@ -110,6 +113,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     sidebarCollapsed,
     setSidebarCollapsed,
     openCommandPalette,
+    workbenchOpen,
+    setWorkbenchOpen,
+    togglePinnedRoute,
     setAddServerModalOpen,
     refreshAll,
     settings,
@@ -288,6 +294,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     })).filter((sec) => sec.items.length > 0);
   }, [sidebarFilter]);
 
+  const navItemLookup = useMemo(() => {
+    const map = new Map<RouteId, NavItem>();
+    for (const sec of NAV_SECTIONS) {
+      for (const item of sec.items) map.set(item.id, item);
+    }
+    map.set('settings', { id: 'settings', label: 'Settings', icon: Settings });
+    return map;
+  }, []);
+
+  const pinnedItems = useMemo(() => {
+    const ids = settings.appearance.pinnedRoutes || [];
+    return ids.map((id) => navItemLookup.get(id)).filter((item): item is NavItem => Boolean(item));
+  }, [navItemLookup, settings.appearance.pinnedRoutes]);
+
   const toggleSection = (id: string) => {
     setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }));
   };
@@ -379,6 +399,70 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Collapsible Grouped Navigation */}
         <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto px-2.5 pb-1.5 space-y-1.5">
+          {!collapsed && !sidebarFilter && pinnedItems.length > 0 && (
+            <div className="space-y-0.5 pb-1 border-b border-border-subtle/70">
+              <div className="w-full flex items-center justify-between px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+                <span>Pinned</span>
+                <span className="font-mono text-[10px]">{pinnedItems.length}</span>
+              </div>
+              {pinnedItems.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                const badge = getBadgeCount(item.id);
+                return (
+                  <div
+                    key={`pinned-${item.id}`}
+                    className={`group/nav apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 ${
+                      active
+                        ? glassEnabled
+                          ? 'liquid-glass-active-pill text-primary font-semibold'
+                          : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                        : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoute(item.id);
+                        if (isMobile) setMobileMenuOpen(false);
+                      }}
+                      className="flex-1 h-full flex items-center gap-2.5 min-w-0 pl-2.5 pr-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded-l-xl"
+                    >
+                      <Icon
+                        className={`w-[17px] h-[17px] shrink-0 ${
+                          active ? 'text-[var(--accent-text)]' : 'text-secondary'
+                        }`}
+                      />
+                      <span className="text-[13px] font-medium truncate">{item.label}</span>
+                    </button>
+                    <div className="flex items-center gap-1 pr-1.5 shrink-0">
+                      {badge !== null && (
+                        <span
+                          className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                            item.id === 'alerts' && unackedAlerts > 0
+                              ? 'bg-error/15 text-error'
+                              : 'text-muted'
+                          }`}
+                        >
+                          {badge}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => togglePinnedRoute(item.id)}
+                        title={`Unpin ${item.label}`}
+                        aria-label={`Unpin ${item.label}`}
+                        className="opacity-0 group-hover/nav:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-[var(--accent-text)] hover:text-primary transition-opacity cursor-pointer"
+                      >
+                        <Pin className="w-3 h-3 fill-current" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {filteredSections.map((section) => {
             const isSecCollapsed = Boolean(collapsedSections[section.id]) && !sidebarFilter;
             return (
@@ -404,18 +488,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     const Icon = item.icon;
                     const active = route === item.id;
                     const badge = getBadgeCount(item.id);
+                    const isPinned = (settings.appearance.pinnedRoutes || []).includes(item.id);
+                    if (collapsed) {
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setRoute(item.id);
+                            if (isMobile) setMobileMenuOpen(false);
+                          }}
+                          title={item.label}
+                          className={`apple-btn w-full h-[27px] flex items-center justify-center px-0 rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                            active
+                              ? glassEnabled
+                                ? 'liquid-glass-active-pill text-primary font-semibold'
+                                : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                              : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
+                          }`}
+                        >
+                          <Icon
+                            className={`w-[17px] h-[17px] shrink-0 ${
+                              active ? 'text-[var(--accent-text)]' : 'text-secondary'
+                            }`}
+                          />
+                        </button>
+                      );
+                    }
                     return (
-                      <button
+                      <div
                         key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setRoute(item.id);
-                          if (isMobile) setMobileMenuOpen(false);
-                        }}
-                        title={collapsed ? item.label : undefined}
-                        className={`apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
-                          collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-                        } ${
+                        className={`group/nav apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 ${
                           active
                             ? glassEnabled
                               ? 'liquid-glass-active-pill text-primary font-semibold'
@@ -423,28 +526,48 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
                         }`}
                       >
-                        <span className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRoute(item.id);
+                            if (isMobile) setMobileMenuOpen(false);
+                          }}
+                          className="flex-1 h-full flex items-center gap-2.5 min-w-0 pl-2.5 pr-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded-l-xl"
+                        >
                           <Icon
                             className={`w-[17px] h-[17px] shrink-0 ${
                               active ? 'text-[var(--accent-text)]' : 'text-secondary'
                             }`}
                           />
-                          {!collapsed && (
-                            <span className="text-[13px] font-medium truncate">{item.label}</span>
+                          <span className="text-[13px] font-medium truncate">{item.label}</span>
+                        </button>
+                        <div className="flex items-center gap-1 pr-1.5 shrink-0">
+                          {badge !== null && (
+                            <span
+                              className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                                item.id === 'alerts' && unackedAlerts > 0
+                                  ? 'bg-error/15 text-error'
+                                  : 'text-muted'
+                              }`}
+                            >
+                              {badge}
+                            </span>
                           )}
-                        </span>
-                        {!collapsed && badge !== null && (
-                          <span
-                            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
-                              item.id === 'alerts' && unackedAlerts > 0
-                                ? 'bg-error/15 text-error'
-                                : 'text-muted'
+                          <button
+                            type="button"
+                            onClick={() => togglePinnedRoute(item.id)}
+                            title={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                            aria-label={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                            className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                              isPinned
+                                ? 'opacity-80 hover:opacity-100 text-[var(--accent-text)]'
+                                : 'opacity-0 group-hover/nav:opacity-100 focus-visible:opacity-100 text-muted hover:text-primary'
                             }`}
                           >
-                            {badge}
-                          </span>
-                        )}
-                      </button>
+                            <Pin className={`w-3 h-3 ${isPinned ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
               </div>
@@ -706,6 +829,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
               <button
                 type="button"
+                onClick={() => setWorkbenchOpen((o) => !o)}
+                aria-label="Toggle Split-View Workbench (Ctrl+Shift+W)"
+                title="Split-View Workbench (Ctrl+Shift+W)"
+                className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  workbenchOpen
+                    ? glassEnabled
+                      ? 'liquid-glass-active-pill text-[var(--accent-text)] font-semibold'
+                      : 'bg-elevated border border-accent text-[var(--accent-text)] font-semibold'
+                    : glassEnabled
+                    ? 'liquid-glass-pill text-secondary hover:text-primary'
+                    : 'bg-surface border border-border-subtle text-secondary hover:text-primary hover:bg-hover'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Workbench</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => openCommandPalette('')}
                 aria-label="Search routes, servers, logs, and commands"
                 title="Search everything (Ctrl+K)"
@@ -802,6 +944,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             onNavigate={setRoute}
             glassEnabled={glassEnabled}
           />
+          <SplitWorkbench />
         </main>
       </div>
     </div>

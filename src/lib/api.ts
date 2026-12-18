@@ -7,6 +7,7 @@ import type {
   ApiResponseData,
   AppSettings,
   DetectedRuntimeInfo,
+  DockerOverview,
   DoctorFixAction,
   DoctorReport,
   EnvVariable,
@@ -33,6 +34,7 @@ import type {
   ServerGroup,
   ServerRepoLink,
   StorageStats,
+  TelegramParseMode,
   WebhookEvent,
 } from '../shared/types';
 import { apiUrl } from './apiBase';
@@ -493,6 +495,49 @@ export const api = {
     request<{ alerts: AlertItem[] }>(`/api/alerts/${id}/ack`, { method: 'POST' }),
   acknowledgeAllAlerts: () => request<{ alerts: AlertItem[] }>('/api/alerts/ack-all', { method: 'POST' }),
   clearAlerts: () => request<{ alerts: AlertItem[] }>('/api/alerts', { method: 'DELETE' }),
+  testTelegramAlert: (payload?: {
+    botToken?: string;
+    chatId?: string;
+    webhookUrl?: string;
+    parseMode?: TelegramParseMode;
+    testKind?: 'ping' | 'telemetry' | 'crash' | 'auto-heal';
+    template?: string;
+    message?: string;
+  }) =>
+    request<{ ok: boolean; error?: string; description?: string; renderedText?: string }>(
+      '/api/notifications/telegram/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+  testAutoHealRule: (ruleId: string) =>
+    request<{ ok: boolean; alerts: AlertItem[] }>(`/api/auto-heal/test/${encodeURIComponent(ruleId)}`, {
+      method: 'POST',
+    }),
+
+  getDockerOverview: () => request<DockerOverview>('/api/docker/status'),
+  dockerContainerAction: (
+    containerId: string,
+    action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove'
+  ) =>
+    request<{ ok: boolean; output: string; overview: DockerOverview }>(
+      `/api/docker/containers/${encodeURIComponent(containerId)}/action`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    ),
+  getDockerContainerLogs: (containerId: string, tail = 200) =>
+    request<{ logs: string }>(
+      `/api/docker/containers/${encodeURIComponent(containerId)}/logs?tail=${tail}`
+    ),
+  dockerComposeAction: (payload: {
+    action: 'up' | 'down' | 'restart' | 'pull';
+    project?: string;
+    composeFile?: string;
+  }) =>
+    request<{ ok: boolean; output: string; overview: DockerOverview }>('/api/docker/compose/action', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getSettings: () => request<{ settings: AppSettings; storage: StorageStats }>('/api/settings'),
   saveSettings: (settings: AppSettings) =>

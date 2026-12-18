@@ -230,6 +230,7 @@ export interface AppSettings {
     sidebarWidth: 'compact' | 'default' | 'wide';
     reducedMotion: boolean;
     glassEffects: boolean;
+    pinnedRoutes: RouteId[];
   };
   processManagement: {
     defaultAutoRestart: boolean;
@@ -280,7 +281,9 @@ export interface AppSettings {
     soundEnabled: boolean;
     doNotDisturb: boolean;
     cooldownSeconds: number;
+    telegram: TelegramAlertConfig;
   };
+  autoHealRules: AutoHealRule[];
   remoteAccess: {
     defaultPort: number;
     defaultUser: string;
@@ -618,3 +621,77 @@ export interface WebhookEvent {
   remoteIp: string;
   receivedAt: string;
 }
+
+export type TelegramParseMode = 'HTML' | 'Markdown' | 'plain';
+
+export interface TelegramAlertConfig {
+  enabled: boolean;
+  botToken: string;
+  chatId: string;
+  webhookUrl: string;
+  parseMode: TelegramParseMode;
+  notifyOnCrash: boolean;
+  notifyOnThreshold: boolean;
+  notifyOnAutoHeal: boolean;
+  templates: {
+    telemetryCritical: string;
+    processCrash: string;
+    autoHeal: string;
+  };
+}
+
+export type AutoHealTrigger = 'crash' | 'high-cpu' | 'high-ram';
+export type AutoHealAction = 'restart-server' | 'stop-server' | 'alert-only';
+
+export interface AutoHealRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  serverId: string; // 'all' or ManagedServer.id
+  trigger: AutoHealTrigger;
+  thresholdPercent: number;
+  cooldownSeconds: number;
+  action: AutoHealAction;
+  notifyTelegram: boolean;
+  lastTriggeredAt?: string | null;
+  triggerCount?: number;
+}
+
+export interface DockerContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'dead' | string;
+  status: string;
+  ports: string;
+  createdAt: string;
+  composeProject: string | null;
+  composeService: string | null;
+}
+
+export interface DockerImageInfo {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  createdSince: string;
+}
+
+export interface DockerComposeStack {
+  project: string;
+  runningCount: number;
+  totalCount: number;
+  containers: DockerContainerInfo[];
+  composeFile: string | null;
+}
+
+export interface DockerOverview {
+  available: boolean;
+  daemonRunning: boolean;
+  version: string | null;
+  error?: string;
+  containers: DockerContainerInfo[];
+  images: DockerImageInfo[];
+  stacks: DockerComposeStack[];
+}
+

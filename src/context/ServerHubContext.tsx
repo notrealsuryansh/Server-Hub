@@ -44,6 +44,9 @@ interface ServerHubContextValue {
   commandPaletteQuery: string;
   setCommandPaletteQuery: React.Dispatch<React.SetStateAction<string>>;
   openCommandPalette: (initialQuery?: string) => void;
+  workbenchOpen: boolean;
+  setWorkbenchOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  togglePinnedRoute: (id: RouteId) => void;
   addServerModalOpen: boolean;
   setAddServerModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   importConfigModalOpen: boolean;
@@ -270,6 +273,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     setCommandPaletteQuery(initialQuery);
     setCommandPaletteOpen(true);
   }, []);
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [addServerModalOpen, setAddServerModalOpen] = useState(false);
   const [importConfigModalOpen, setImportConfigModalOpen] = useState(false);
 
@@ -540,13 +544,36 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     [setUiZoom]
   );
 
+  const togglePinnedRoute = useCallback(
+    (id: RouteId) => {
+      const current = settingsRef.current;
+      const existing = current.appearance.pinnedRoutes || [];
+      const exists = existing.includes(id);
+      const nextPinned = exists ? existing.filter((r) => r !== id) : [...existing, id];
+      void updateSettings(
+        {
+          ...current,
+          appearance: {
+            ...current.appearance,
+            pinnedRoutes: nextPinned,
+          },
+        },
+        true
+      );
+    },
+    [updateSettings]
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
-      if (k === 'k') {
+      if (e.shiftKey && k === 'w') {
+        e.preventDefault();
+        setWorkbenchOpen((o) => !o);
+      } else if (k === 'k') {
         e.preventDefault();
         setCommandPaletteOpen((o) => !o);
       } else if (k === 'b') {
@@ -794,6 +821,9 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       commandPaletteQuery,
       setCommandPaletteQuery,
       openCommandPalette,
+      workbenchOpen,
+      setWorkbenchOpen,
+      togglePinnedRoute,
       addServerModalOpen,
       setAddServerModalOpen,
       importConfigModalOpen,
@@ -859,6 +889,8 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       commandPaletteOpen,
       commandPaletteQuery,
       openCommandPalette,
+      workbenchOpen,
+      togglePinnedRoute,
       addServerModalOpen,
       importConfigModalOpen,
       loading,

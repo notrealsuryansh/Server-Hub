@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { DEFAULT_SETTINGS } from './src/shared/defaults';
+import { DEFAULT_TELEGRAM_TEMPLATES, renderTelegramTemplate } from './src/shared/telegramTemplates';
 import type {
   AppSettings,
   ApiCollectionItem,
@@ -16,6 +17,7 @@ import type {
   RemoteServer,
   ServerGroup,
   ServerRepoLink,
+  TelegramParseMode,
 } from './src/shared/types';
 import {
   createWorkspaceDirectory,
@@ -94,6 +96,13 @@ import {
   parseCurlCommand,
   parseOpenApiSpec,
 } from './server/apiClientService';
+import {
+  getContainerLogs,
+  getDockerOverview,
+  runComposeAction,
+  runContainerAction,
+} from './server/dockerService';
+import { dispatchAlertNotification, sendTelegramMessage } from './server/alertNotifier';
 
 const execFileAsync = promisify(execFile);
 
@@ -217,29 +226,164 @@ async function bootstrap() {
         if (now - lastThresholdAlertAt >= cooldownMs) {
           if (latestMetrics.cpuPercent >= settings.metrics.cpuWarningThreshold) {
             lastThresholdAlertAt = now;
+            const severity = latestMetrics.cpuPercent >= 95 ? 'critical' : 'warning';
+            const title =
+              severity === 'critical'
+                ? 'Critical host CPU telemetry spike'
+                : 'High host CPU utilization';
+            const message = `CPU usage reached ${latestMetrics.cpuPercent}% (threshold ${settings.metrics.cpuWarningThreshold}%).`;
             store.addAlert({
               id: crypto.randomUUID(),
-              severity: 'warning',
+              severity,
               source: 'Host System',
-              title: 'High host CPU utilization',
-              message: `CPU usage reached ${latestMetrics.cpuPercent}% (threshold ${settings.metrics.cpuWarningThreshold}%).`,
+              title,
+              message,
               createdAt: new Date().toISOString(),
               acknowledged: false,
             });
             broadcastEvent('alerts', store.listAlerts());
+            void dispatchAlertNotification(settings, {
+              kind: 'threshold',
+              severity,
+              source: 'Host System',
+              title,
+              message,
+              telemetry: latestMetrics,
+            });
           } else if (latestMetrics.ramPercent >= settings.metrics.ramWarningThreshold) {
             lastThresholdAlertAt = now;
+            const severity = latestMetrics.ramPercent >= 95 ? 'critical' : 'warning';
+            const title =
+              severity === 'critical'
+                ? 'Critical host memory pressure'
+                : 'High host memory utilization';
+            const message = `Memory usage reached ${latestMetrics.ramPercent}% (threshold ${settings.metrics.ramWarningThreshold}%).`;
             store.addAlert({
               id: crypto.randomUUID(),
-              severity: 'warning',
+              severity,
               source: 'Host System',
-              title: 'High host memory utilization',
-              message: `Memory usage reached ${latestMetrics.ramPercent}% (threshold ${settings.metrics.ramWarningThreshold}%).`,
+              title,
+              message,
               createdAt: new Date().toISOString(),
               acknowledged: false,
             });
             broadcastEvent('alerts', store.listAlerts());
+            void dispatchAlertNotification(settings, {
+              kind: 'threshold',
+              severity,
+              source: 'Host System',
+              title,
+              message,
+              telemetry: latestMetrics,
+            });
+          } else if (latestMetrics.diskPercent >= 92) {
+            lastThresholdAlertAt = now;
+            const severity = latestMetrics.diskPercent >= 96 ? 'critical' : 'warning';
+            const title =
+              severity === 'critical'
+                ? 'Critical host disk capacity'
+                : 'High host disk utilization';
+            const message = `Root filesystem usage reached ${latestMetrics.diskPercent}%.`;
+            store.addAlert({
+              id: crypto.randomUUID(),
+              severity,
+              source: 'Host System',
+              title,
+              message,
+              createdAt: new Date().toISOString(),
+              acknowledged: false,
+            });
+            broadcastEvent('alerts', store.listAlerts());
+            void dispatchAlertNotification(settings, {
+              kind: 'threshold',
+              severity,
+              source: 'Host System',
+              title,
+              message,
+              telemetry: latestMetrics,
+            });
           }
+        }
+      }
+
+      // Evaluate CPU/RAM Auto-Heal Rules across running managed servers
+      if (Array.isArray(settings.autoHealRules) && settings.autoHealRules.length > 0) {
+        const now = Date.now();
+        const allServers = processManager.listServers();
+        let rulesDirty = false;
+        const updatedRules = [...settings.autoHealRules];
+
+        for (let i = 0; i < updatedRules.length; i += 1) {
+          const rule = updatedRules[i];
+          if (!rule.enabled || rule.trigger === 'crash') continue;
+          const lastAt = rule.lastTriggeredAt ? Date.parse(rule.lastTriggeredAt) : 0;
+          if (now - lastAt < Math.max(10, rule.cooldownSeconds || 60) * 1000) continue;
+
+          const candidates = allServers.filter(
+            (s) => s.status === 'running' && (rule.serverId === 'all' || rule.serverId === s.id)
+          );
+          const matched = candidates.find((s) => {
+            if (rule.trigger === 'high-cpu') return s.cpuPercent >= rule.thresholdPercent;
+            if (rule.trigger === 'high-ram') {
+              const limit = Math.max(128, s.ramLimitMb || 1024);
+              const ramPct = (s.ramMb / limit) * 100;
+              return ramPct >= rule.thresholdPercent;
+            }
+            return false;
+          });
+
+          if (matched) {
+            rulesDirty = true;
+            updatedRules[i] = {
+              ...rule,
+              lastTriggeredAt: new Date(now).toISOString(),
+              triggerCount: (rule.triggerCount || 0) + 1,
+            };
+            const detail =
+              rule.trigger === 'high-cpu'
+                ? `CPU ${matched.cpuPercent.toFixed(1)}% >= ${rule.thresholdPercent}%`
+                : `RAM ${matched.ramMb.toFixed(0)} MB >= ${rule.thresholdPercent}%`;
+
+            store.addAlert({
+              id: crypto.randomUUID(),
+              severity: 'warning',
+              source: matched.name,
+              title: `Auto-Heal: ${rule.name}`,
+              message: `${detail} -> executing ${rule.action}`,
+              createdAt: new Date().toISOString(),
+              acknowledged: false,
+            });
+            store.addActivity({
+              id: crypto.randomUUID(),
+              type: 'alert',
+              title: `Auto-Heal: ${rule.name}`,
+              detail: `${matched.name} (${detail}) -> ${rule.action}`,
+              timestamp: new Date().toISOString(),
+            });
+            broadcastEvent('alerts', store.listAlerts());
+
+            if (rule.notifyTelegram && settings.notifications.telegram?.enabled) {
+              void dispatchAlertNotification(settings, {
+                kind: 'auto-heal',
+                severity: 'warning',
+                source: matched.name,
+                title: `Auto-Heal Rule Triggered: ${rule.name}`,
+                message: `${matched.name} matched ${detail}. Executing ${rule.action}.`,
+                telemetry: latestMetrics,
+              });
+            }
+
+            if (rule.action === 'restart-server') {
+              void processManager.restartServer(matched.id);
+            } else if (rule.action === 'stop-server') {
+              void processManager.stopServer(matched.id);
+            }
+          }
+        }
+
+        if (rulesDirty) {
+          const saved = store.saveSettings({ ...settings, autoHealRules: updatedRules });
+          broadcastEvent('settings', saved);
         }
       }
 
@@ -1408,6 +1552,188 @@ async function bootstrap() {
   app.delete('/api/alerts', (_req, res) => {
     store.clearAlerts();
     res.json({ alerts: [] });
+  });
+
+  // Telegram Bot / Webhook Alert Testing & Auto-Heal Rule Verification
+  app.post('/api/notifications/telegram/test', async (req, res) => {
+    const body = (req.body || {}) as {
+      botToken?: string;
+      chatId?: string;
+      webhookUrl?: string;
+      parseMode?: TelegramParseMode;
+      testKind?: 'ping' | 'telemetry' | 'crash' | 'auto-heal';
+      template?: string;
+      message?: string;
+    };
+    const settings = store.getSettings();
+    const savedTg = settings.notifications.telegram;
+    const token = body.botToken ?? savedTg?.botToken ?? '';
+    const chatId = body.chatId ?? savedTg?.chatId ?? '';
+    const webhookUrl = body.webhookUrl ?? savedTg?.webhookUrl ?? '';
+    const parseMode: TelegramParseMode = body.parseMode ?? savedTg?.parseMode ?? 'HTML';
+    const testKind = body.testKind || 'ping';
+
+    let text = '';
+    if (body.message?.trim()) {
+      text = body.message.trim();
+    } else if (testKind === 'telemetry') {
+      const tpl =
+        body.template?.trim() ||
+        savedTg?.templates?.telemetryCritical ||
+        DEFAULT_TELEGRAM_TEMPLATES.telemetryCritical;
+      text = renderTelegramTemplate(
+        tpl,
+        {
+          severity: 'critical',
+          source: 'Host System',
+          title: 'Test Critical Host Telemetry Event',
+          message: `Threshold diagnostic ping (CPU ${latestMetrics.cpuPercent}%, RAM ${latestMetrics.ramPercent}%, Disk ${latestMetrics.diskPercent}%).`,
+          telemetry: latestMetrics,
+        },
+        parseMode
+      );
+    } else if (testKind === 'crash') {
+      const tpl =
+        body.template?.trim() ||
+        savedTg?.templates?.processCrash ||
+        DEFAULT_TELEGRAM_TEMPLATES.processCrash;
+      text = renderTelegramTemplate(
+        tpl,
+        {
+          severity: 'critical',
+          source: 'Sample Worker',
+          title: 'Test Process Crash Notification',
+          message: 'Simulated exit code 1 crash alert from ServerHub.',
+          telemetry: latestMetrics,
+        },
+        parseMode
+      );
+    } else if (testKind === 'auto-heal') {
+      const tpl =
+        body.template?.trim() ||
+        savedTg?.templates?.autoHeal ||
+        DEFAULT_TELEGRAM_TEMPLATES.autoHeal;
+      text = renderTelegramTemplate(
+        tpl,
+        {
+          severity: 'warning',
+          source: 'Sample Worker',
+          title: 'Test Auto-Heal Trigger',
+          message: 'Simulated restart-server recovery execution.',
+          telemetry: latestMetrics,
+        },
+        parseMode
+      );
+    } else {
+      text =
+        parseMode === 'HTML'
+          ? `<b>[PING] ServerHub Telegram Connected</b>\nHost: <code>${latestMetrics.hostname}</code> (${latestMetrics.platform})\nCPU: <code>${latestMetrics.cpuPercent}%</code> | RAM: <code>${latestMetrics.ramPercent}%</code>`
+          : parseMode === 'Markdown'
+          ? `*[PING] ServerHub Telegram Connected*\nHost: \`${latestMetrics.hostname}\` (${latestMetrics.platform})\nCPU: \`${latestMetrics.cpuPercent}%\` | RAM: \`${latestMetrics.ramPercent}%\``
+          : `[PING] ServerHub Telegram Connected\nHost: ${latestMetrics.hostname} (${latestMetrics.platform})\nCPU: ${latestMetrics.cpuPercent}% | RAM: ${latestMetrics.ramPercent}%`;
+    }
+
+    const result = await sendTelegramMessage({
+      botToken: token,
+      chatId,
+      webhookUrl,
+      parseMode,
+      text,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ...result, renderedText: text });
+      return;
+    }
+    res.json({ ...result, renderedText: text });
+  });
+
+  app.post('/api/auto-heal/test/:ruleId', async (req, res) => {
+    const settings = store.getSettings();
+    const rule = (settings.autoHealRules || []).find((r) => r.id === req.params.ruleId);
+    if (!rule) {
+      res.status(404).json({ ok: false, error: 'Auto-heal rule not found.' });
+      return;
+    }
+    const targetName =
+      rule.serverId === 'all'
+        ? 'All Managed Servers'
+        : processManager.listServers().find((s) => s.id === rule.serverId)?.name || rule.serverId;
+    store.addAlert({
+      id: crypto.randomUUID(),
+      severity: 'info',
+      source: targetName,
+      title: `Auto-Heal Test: ${rule.name}`,
+      message: `Simulated ${rule.trigger} -> ${rule.action}.`,
+      createdAt: new Date().toISOString(),
+      acknowledged: false,
+    });
+    broadcastEvent('alerts', store.listAlerts());
+    let notifyResult = null;
+    if (rule.notifyTelegram && settings.notifications.telegram?.enabled) {
+      notifyResult = await dispatchAlertNotification(settings, {
+        kind: 'auto-heal',
+        severity: 'info',
+        source: targetName,
+        title: `Auto-Heal Test: ${rule.name}`,
+        message: `Test trigger for ${rule.trigger} -> action ${rule.action}.`,
+        telemetry: latestMetrics,
+      });
+    }
+    res.json({ ok: true, notifyResult, alerts: store.listAlerts() });
+  });
+
+  // Docker Containers, Compose Stacks & Images
+  app.get('/api/docker/status', async (_req, res) => {
+    const overview = await getDockerOverview();
+    res.json(overview);
+  });
+
+  app.post('/api/docker/containers/:id/action', async (req, res) => {
+    const action = (req.body as { action?: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove' })?.action;
+    if (!action || !['start', 'stop', 'restart', 'pause', 'unpause', 'remove'].includes(action)) {
+      res.status(400).json({ error: 'Invalid container action.' });
+      return;
+    }
+    try {
+      const result = await runContainerAction(req.params.id, action);
+      const overview = await getDockerOverview();
+      res.json({ ok: true, output: result.output, overview });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Docker action failed.' });
+    }
+  });
+
+  app.get('/api/docker/containers/:id/logs', async (req, res) => {
+    const tail = Number(req.query.tail) || 200;
+    try {
+      const logs = await getContainerLogs(req.params.id, tail);
+      res.json({ logs });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch container logs.' });
+    }
+  });
+
+  app.post('/api/docker/compose/action', async (req, res) => {
+    const body = (req.body || {}) as {
+      action?: 'up' | 'down' | 'restart' | 'pull';
+      project?: string;
+      composeFile?: string;
+    };
+    if (!body.action || !['up', 'down', 'restart', 'pull'].includes(body.action)) {
+      res.status(400).json({ error: 'Invalid compose action.' });
+      return;
+    }
+    try {
+      const result = await runComposeAction({
+        action: body.action,
+        project: body.project,
+        composeFile: body.composeFile,
+      });
+      const overview = await getDockerOverview();
+      res.json({ ok: true, output: result.output, overview });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Docker Compose action failed.' });
+    }
   });
 
   // Settings & Storage

@@ -1,4 +1,5 @@
 import type { AppSettings, RouteId } from './types';
+import { DEFAULT_TELEGRAM_TEMPLATES } from './telegramTemplates';
 
 export const DEFAULT_ACCENT_COLOR = '#FF2D55';
 
@@ -36,6 +37,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     sidebarWidth: 'default',
     reducedMotion: false,
     glassEffects: true,
+    pinnedRoutes: ['dashboard', 'servers', 'logs', 'terminal'],
   },
   processManagement: {
     defaultAutoRestart: true,
@@ -86,7 +88,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
     soundEnabled: false,
     doNotDisturb: false,
     cooldownSeconds: 60,
+    telegram: {
+      enabled: false,
+      botToken: '',
+      chatId: '',
+      webhookUrl: '',
+      parseMode: 'HTML',
+      notifyOnCrash: true,
+      notifyOnThreshold: true,
+      notifyOnAutoHeal: true,
+      templates: { ...DEFAULT_TELEGRAM_TEMPLATES },
+    },
   },
+  autoHealRules: [],
   remoteAccess: {
     defaultPort: 22,
     defaultUser: 'ubuntu',

@@ -169,10 +169,9 @@ fn ping_native_bridge(state: State<'_, SidecarState>) -> serde_json::Value {
 
 fn shutdown_sidecar(app: &AppHandle) {
     let state = app.state::<SidecarState>();
-    if let Ok(mut guard) = state.child.lock() {
-        if let Some(child) = guard.take() {
-            let _ = child.kill();
-        }
+    let child = state.child.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(child) = child {
+        let _ = child.kill();
     }
 }
 

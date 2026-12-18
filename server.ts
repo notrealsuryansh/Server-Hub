@@ -1701,7 +1701,9 @@ async function bootstrap() {
 
   // Frontend middleware / static production serve (skipped when launched as Tauri sidecar unless dist exists)
   const distDir = path.resolve(process.cwd(), 'dist');
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  const nodeEnvKey = 'NODE_ENV';
+  const runtimeNodeEnv = process.env[nodeEnvKey];
+  const isProd = (runtimeNodeEnv === 'production' || isSidecar) && fs.existsSync(distDir);
 
   if (isProd) {
     app.use(

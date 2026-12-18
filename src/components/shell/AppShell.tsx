@@ -298,7 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div
         className={`flex flex-col h-full select-none ${
           glassEnabled
-            ? 'rounded-[20px] border border-border-subtle bg-sidebar liquid-glass-panel overflow-hidden'
+            ? 'rounded-[24px] border border-border-subtle liquid-glass-panel overflow-hidden'
             : 'bg-sidebar border-r border-border-subtle'
         }`}
       >
@@ -343,7 +343,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Pill-Shaped Sidebar Search (filters views live + Enter launches global Spotlight search) */}
         {!collapsed && (
-          <div className="px-3 pb-3">
+          <div className="px-3 pb-2">
             <div className="relative flex items-center">
               <Search className="w-3.5 h-3.5 text-muted absolute left-3 pointer-events-none" />
               <input
@@ -378,7 +378,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Collapsible Grouped Navigation */}
-        <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto px-2.5 pb-2 space-y-3">
+        <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto px-2.5 pb-1.5 space-y-1.5">
           {filteredSections.map((section) => {
             const isSecCollapsed = Boolean(collapsedSections[section.id]) && !sidebarFilter;
             return (
@@ -388,7 +388,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => toggleSection(section.id)}
                     aria-expanded={!isSecCollapsed}
-                    className="w-full flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-muted hover:text-secondary transition-colors cursor-pointer"
+                    className="w-full flex items-center justify-between px-2.5 py-0.5 text-[11px] font-semibold text-muted hover:text-secondary transition-colors cursor-pointer"
                   >
                     <span>{section.label}</span>
                     <ChevronDown
@@ -413,14 +413,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           if (isMobile) setMobileMenuOpen(false);
                         }}
                         title={collapsed ? item.label : undefined}
-                        className={`w-full h-9 flex items-center rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                        className={`apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                           collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
                         } ${
                           active
                             ? glassEnabled
-                              ? 'bg-white/[0.11] text-primary border border-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                              : 'bg-elevated text-primary border border-border-subtle'
-                            : 'text-secondary hover:text-primary hover:bg-hover/65 border border-transparent'
+                              ? 'liquid-glass-active-pill text-primary font-semibold'
+                              : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                            : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
@@ -470,7 +470,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
 
         {/* Bottom Settings + Compact Host Summary */}
-        <div className="px-2.5 pb-3 pt-2 border-t border-border-subtle space-y-2 shrink-0">
+        <div className="px-2.5 pb-2.5 pt-1.5 border-t border-border-subtle space-y-1.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -478,14 +478,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               if (isMobile) setMobileMenuOpen(false);
             }}
             title={collapsed ? 'Settings' : undefined}
-            className={`w-full h-9 flex items-center rounded-xl transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+            className={`apple-btn w-full h-8 flex items-center rounded-xl transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
               collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
             } ${
               route === 'settings'
                 ? glassEnabled
-                  ? 'bg-white/[0.11] text-primary border border-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                  : 'bg-elevated text-primary border border-border-subtle'
-                : 'text-secondary hover:text-primary hover:bg-hover/65 border border-transparent'
+                  ? 'liquid-glass-active-pill text-primary font-semibold'
+                  : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
             }`}
           >
             <Settings
@@ -497,7 +497,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </button>
 
           {!collapsed && (
-            <div className="rounded-xl border border-border-subtle bg-elevated/60 px-3 py-2.5 space-y-2">
+            <div className="rounded-2xl border border-border-subtle/75 bg-elevated/45 px-3 py-2 space-y-1.5">
               <div className="flex items-center justify-between text-[12px]">
                 <span className="font-medium text-primary">Host System</span>
                 <span className="inline-flex items-center gap-1 text-[11px] text-secondary">
@@ -547,7 +547,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div
-      className={`h-screen w-screen flex overflow-hidden bg-app text-primary ${
+      className={`h-screen w-screen flex overflow-hidden bg-app text-primary liquid-glass-canvas ${
         glassEnabled ? 'md:p-2.5 md:gap-2' : ''
       }`}
     >
@@ -586,7 +586,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Main Content Canvas (Borderless pure surface; floating Liquid Glass controls hover above top & bottom) */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden relative bg-app">
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden relative bg-transparent">
         <main className="flex-1 min-w-0 overflow-y-auto relative">
           {/* Floating Liquid Glass Top Controls — discrete specular capsules without a hard toolbar box */}
           <header
@@ -650,7 +650,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   disabled={!canGoBack}
                   aria-label="Go back"
                   title="Back"
-                  className="w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -660,7 +660,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   disabled={!canGoForward}
                   aria-label="Go forward"
                   title="Forward"
-                  className="w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -669,7 +669,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   onClick={handleRefresh}
                   aria-label="Refresh host telemetry"
                   title="Refresh telemetry"
-                  className="w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full cursor-pointer"
                 >
                   <RotateCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                 </button>
@@ -690,7 +690,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       key={qr.id}
                       type="button"
                       onClick={() => setRoute(qr.id)}
-                      className={`h-7 px-3.5 rounded-full text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
+                      className={`apple-segment-item h-7 px-3.5 rounded-full text-[12.5px] whitespace-nowrap cursor-pointer ${
                         active
                           ? glassEnabled
                             ? 'liquid-glass-active-pill text-primary font-semibold'
@@ -709,7 +709,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 onClick={() => openCommandPalette('')}
                 aria-label="Search routes, servers, logs, and commands"
                 title="Search everything (Ctrl+K)"
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-full text-primary/90 hover:text-primary transition-colors cursor-pointer ${
+                className={`w-9 h-9 inline-flex items-center justify-center rounded-full text-primary/90 hover:text-primary cursor-pointer ${
                   glassEnabled
                     ? 'liquid-glass-pill'
                     : 'bg-surface border border-border-subtle hover:bg-hover'
@@ -723,7 +723,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 onClick={() => setAddServerModalOpen(true)}
                 aria-label="Add Server"
                 title="New Server"
-                className={`hidden sm:inline-flex w-9 h-9 items-center justify-center rounded-full text-secondary hover:text-primary transition-colors cursor-pointer ${
+                className={`hidden sm:inline-flex w-9 h-9 items-center justify-center rounded-full text-secondary hover:text-primary cursor-pointer ${
                   glassEnabled
                     ? 'liquid-glass-pill'
                     : 'bg-surface border border-border-subtle hover:bg-hover'
@@ -737,7 +737,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 onClick={() => setRoute('alerts')}
                 aria-label={unackedAlerts > 0 ? `Open alerts (${unackedAlerts} unread)` : 'Open alerts'}
                 title="Alerts"
-                className={`relative inline-flex items-center justify-center h-9 min-w-9 px-2.5 rounded-full text-secondary hover:text-primary transition-colors cursor-pointer ${
+                className={`relative inline-flex items-center justify-center h-9 min-w-9 px-2.5 rounded-full text-secondary hover:text-primary cursor-pointer ${
                   glassEnabled
                     ? 'liquid-glass-pill'
                     : 'bg-surface border border-border-subtle hover:bg-hover'

@@ -1,3 +1,4 @@
+import { GlassMaterialVariant, isGlassSupported, setLiquidGlassEffect } from 'tauri-plugin-liquid-glass-api';
 import { apiUrl } from './apiBase';
 
 export interface TauriRuntimeInfo {
@@ -8,6 +9,7 @@ export interface TauriRuntimeInfo {
   appVersion: string;
   windowLabel: string;
   ipcAvailable: boolean;
+  nativeGlassSupported: boolean;
   lastCheckedAt: string;
 }
 
@@ -130,6 +132,7 @@ export async function getDesktopBridgeInfo(): Promise<TauriRuntimeInfo> {
       arch: string;
       app_version: string;
       window_label: string;
+      native_glass_supported?: boolean;
     }>('get_tauri_runtime_info');
 
     if (res.ok && res.data) {
@@ -141,6 +144,7 @@ export async function getDesktopBridgeInfo(): Promise<TauriRuntimeInfo> {
         appVersion: res.data.app_version,
         windowLabel: res.data.window_label,
         ipcAvailable: true,
+        nativeGlassSupported: Boolean(res.data.native_glass_supported),
         lastCheckedAt: new Date().toISOString(),
       };
     }
@@ -163,6 +167,7 @@ export async function getDesktopBridgeInfo(): Promise<TauriRuntimeInfo> {
     appVersion: '1.0.0-web',
     windowLabel: 'browser-tab',
     ipcAvailable: false,
+    nativeGlassSupported: false,
     lastCheckedAt: new Date().toISOString(),
   };
 }
@@ -220,6 +225,78 @@ export async function nativeWindowCloseOrHide(hideToTray: boolean, onWebFallback
       onWebFallback();
     }
   );
+}
+
+let lastAppliedNativeGlass: boolean | null = null;
+
+export async function syncNativeLiquidGlass({
+  enabled,
+}: {
+  enabled: boolean;
+  theme?: 'true-black' | 'dark' | 'light';
+}): Promise<boolean> {
+  if (typeof document === 'undefined') return false;
+
+  if (!isTauriRuntime()) {
+    lastAppliedNativeGlass = null;
+    document.documentElement.removeAttribute('data-native-glass');
+    return false;
+  }
+
+  if (lastAppliedNativeGlass === enabled) {
+    return enabled;
+  }
+
+  const started = performance.now();
+  try {
+    const supported = await isGlassSupported();
+    if (!supported) {
+      lastAppliedNativeGlass = false;
+      document.documentElement.removeAttribute('data-native-glass');
+      return false;
+    }
+
+    if (!enabled) {
+      await setLiquidGlassEffect({ enabled: false });
+      lastAppliedNativeGlass = false;
+      document.documentElement.removeAttribute('data-native-glass');
+      recordDiagnostic({
+        command: 'plugin:liquid-glass|set_liquid_glass_effect',
+        transport: 'tauri-ipc',
+        ok: true,
+        latencyMs: Math.round(performance.now() - started),
+        detail: 'Disabled native NSGlassEffectView layer',
+      });
+      return false;
+    }
+
+    await setLiquidGlassEffect({
+      enabled: true,
+      cornerRadius: 24,
+      variant: GlassMaterialVariant.Clear,
+    });
+    lastAppliedNativeGlass = true;
+    document.documentElement.setAttribute('data-native-glass', 'true');
+    recordDiagnostic({
+      command: 'plugin:liquid-glass|set_liquid_glass_effect',
+      transport: 'tauri-ipc',
+      ok: true,
+      latencyMs: Math.round(performance.now() - started),
+      detail: 'Applied clear untinted NSGlassEffectView',
+    });
+    return true;
+  } catch (err) {
+    lastAppliedNativeGlass = null;
+    document.documentElement.removeAttribute('data-native-glass');
+    recordDiagnostic({
+      command: 'plugin:liquid-glass|set_liquid_glass_effect',
+      transport: 'tauri-ipc',
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      detail: err instanceof Error ? err.message : 'Liquid glass plugin error',
+    });
+    return false;
+  }
 }
 
 export function getBridgeDiagnostics(): BridgeDiagnosticEntry[] {

@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -49,77 +50,97 @@ export function DashboardPage() {
   const errorCount = servers.filter((s) => s.status === 'error' || s.status === 'warning').length;
   const unackedAlerts = alerts.filter((a) => !a.acknowledged).length;
 
-  const recentPoints = metricsHistory.slice(-40);
-  const timestamps = recentPoints.map((p) => p.timestamp);
+  const recentPoints = useMemo(() => metricsHistory.slice(-40), [metricsHistory]);
+  const timestamps = useMemo(() => recentPoints.map((p) => p.timestamp), [recentPoints]);
+  const chartSeries = useMemo(
+    () => [
+      {
+        id: 'cpu',
+        label: 'CPU',
+        color: settings.appearance.accentColor || '#FF2D55',
+        values: recentPoints.map((p) => p.cpuPercent),
+      },
+      {
+        id: 'ram',
+        label: 'Memory',
+        color: '#38BDF8',
+        values: recentPoints.map((p) => p.ramPercent),
+      },
+    ],
+    [recentPoints, settings.appearance.accentColor]
+  );
 
-  const serverColumns: Column<ManagedServer>[] = [
-    {
-      key: 'name',
-      header: 'Server',
-      render: (s) => (
-        <div className="flex items-center gap-2.5 min-w-0">
-          <RuntimeIcon runtime={s.runtime} size="sm" />
-          <div className="min-w-0">
-            <div className="font-medium text-primary truncate">{s.name}</div>
-            <div className="text-[11px] font-mono text-muted truncate">{s.command}</div>
+  const serverColumns = useMemo<Column<ManagedServer>[]>(
+    () => [
+      {
+        key: 'name',
+        header: 'Server',
+        render: (s) => (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <RuntimeIcon runtime={s.runtime} size="sm" />
+            <div className="min-w-0">
+              <div className="font-medium text-primary truncate">{s.name}</div>
+              <div className="text-[11px] font-mono text-muted truncate">{s.command}</div>
+            </div>
           </div>
-        </div>
-      ),
-    },
-    {
-      key: 'port',
-      header: 'Port',
-      render: (s) => <span className="font-mono tabular-nums text-secondary">{s.port || '—'}</span>,
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (s) => <StatusIndicator status={s.status} />,
-    },
-    {
-      key: 'cpu',
-      header: 'CPU',
-      align: 'right',
-      render: (s) => (
-        <span className="font-mono tabular-nums text-secondary">
-          {s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'ram',
-      header: 'RAM',
-      align: 'right',
-      render: (s) => (
-        <span className="font-mono tabular-nums text-secondary">
-          {s.status === 'running' ? formatMb(s.ramMb) : '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'actions',
-      header: 'Controls',
-      align: 'right',
-      render: (s) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {s.status === 'running' ? (
-            <Button size="xs" variant="ghost" onClick={() => stopServer(s.id)} title="Stop">
-              <Square className="w-3.5 h-3.5 text-error" />
+        ),
+      },
+      {
+        key: 'port',
+        header: 'Port',
+        render: (s) => <span className="font-mono tabular-nums text-secondary">{s.port || '—'}</span>,
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        render: (s) => <StatusIndicator status={s.status} />,
+      },
+      {
+        key: 'cpu',
+        header: 'CPU',
+        align: 'right',
+        render: (s) => (
+          <span className="font-mono tabular-nums text-secondary">
+            {s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'ram',
+        header: 'RAM',
+        align: 'right',
+        render: (s) => (
+          <span className="font-mono tabular-nums text-secondary">
+            {s.status === 'running' ? formatMb(s.ramMb) : '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Controls',
+        align: 'right',
+        render: (s) => (
+          <div className="inline-flex items-center justify-end gap-1">
+            {s.status === 'running' ? (
+              <Button size="xs" variant="ghost" onClick={() => stopServer(s.id)} title="Stop">
+                <Square className="w-3.5 h-3.5 text-error" />
+              </Button>
+            ) : (
+              <Button size="xs" variant="ghost" onClick={() => startServer(s.id)} title="Start">
+                <Play className="w-3.5 h-3.5 text-success" />
+              </Button>
+            )}
+            <Button size="xs" variant="ghost" onClick={() => restartServer(s.id)} title="Restart">
+              <RotateCw className="w-3.5 h-3.5" />
             </Button>
-          ) : (
-            <Button size="xs" variant="ghost" onClick={() => startServer(s.id)} title="Start">
-              <Play className="w-3.5 h-3.5 text-success" />
-            </Button>
-          )}
-          <Button size="xs" variant="ghost" onClick={() => restartServer(s.id)} title="Restart">
-            <RotateCw className="w-3.5 h-3.5" />
-          </Button>
-        </div>
-      ),
-    },
-  ];
+          </div>
+        ),
+      },
+    ],
+    [restartServer, startServer, stopServer]
+  );
 
-  const tailLogs = logs.slice(-14);
+  const tailLogs = useMemo(() => logs.slice(-14), [logs]);
 
   return (
     <div className="space-y-6">
@@ -233,20 +254,7 @@ export function DashboardPage() {
             unit="%"
             height={210}
             loading={loading && recentPoints.length === 0}
-            series={[
-              {
-                id: 'cpu',
-                label: 'CPU',
-                color: settings.appearance.accentColor || '#FF2D55',
-                values: recentPoints.map((p) => p.cpuPercent),
-              },
-              {
-                id: 'ram',
-                label: 'Memory',
-                color: '#38BDF8',
-                values: recentPoints.map((p) => p.ramPercent),
-              },
-            ]}
+            series={chartSeries}
           />
         </div>
 

@@ -9,3 +9,4 @@ data/
 !.env.example
 src-tauri/target/
 src-tauri/binaries/serverhub-backend*
+server.mjs

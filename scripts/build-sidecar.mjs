@@ -43,7 +43,9 @@ function detectHostTriple() {
 
 function resolveTargetTriple() {
   const idx = process.argv.indexOf('--target');
-  const raw = idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1].trim() : 'auto';
+  const cliArg = idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1].trim() : '';
+  const envTarget = process.env.TAURI_ENV_TARGET_TRIPLE ? process.env.TAURI_ENV_TARGET_TRIPLE.trim() : '';
+  const raw = cliArg || envTarget || 'auto';
   if (!raw || raw === 'auto') return detectHostTriple();
   return ALIAS_MAP[raw] || raw;
 }
@@ -87,7 +89,11 @@ function main() {
   ];
 
   console.log(`Building ServerHub sidecar (${triple} / ${cfg.bunTarget}) -> ${path.relative(ROOT, outfile)}`);
-  execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit' });
+  execFileSync(cmd, args, {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: { ...process.env, NODE_ENV: 'production' },
+  });
 
   if (!fs.existsSync(outfile)) {
     throw new Error(`Expected sidecar binary was not created: ${outfile}`);

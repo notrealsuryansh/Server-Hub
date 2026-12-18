@@ -13,7 +13,7 @@ export interface ChartSeries {
 
 const ZOOM_STEPS = [1, 1.5, 2, 3, 4];
 
-export function TelemetryChart({
+export const TelemetryChart = React.memo(function TelemetryChart({
   title,
   subtitle,
   timestamps,
@@ -105,30 +105,43 @@ export function TelemetryChart({
     setHoverIdx(null);
   };
 
-  const buildPath = (values: number[]) => {
-    if (values.length === 0) return '';
-    if (values.length === 1) {
-      const y = padTop + plotH - (Math.min(computedMax, values[0]) / computedMax) * plotH;
-      return `M ${padLeft} ${y} L ${padLeft + plotW} ${y}`;
-    }
-    return values
-      .map((val, i) => {
-        const x = padLeft + (i / (values.length - 1)) * plotW;
-        const y = padTop + plotH - (Math.min(computedMax, Math.max(0, val)) / computedMax) * plotH;
-        return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-      })
-      .join(' ');
-  };
+  const seriesPaths = useMemo(() => {
+    const buildPath = (values: number[]) => {
+      if (values.length === 0) return '';
+      if (values.length === 1) {
+        const y = padTop + plotH - (Math.min(computedMax, values[0]) / computedMax) * plotH;
+        return `M ${padLeft} ${y} L ${padLeft + plotW} ${y}`;
+      }
+      return values
+        .map((val, i) => {
+          const x = padLeft + (i / (values.length - 1)) * plotW;
+          const y = padTop + plotH - (Math.min(computedMax, Math.max(0, val)) / computedMax) * plotH;
+          return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+        })
+        .join(' ');
+    };
 
-  const buildArea = (values: number[]) => {
-    if (values.length < 2) return '';
-    const line = buildPath(values);
-    const xEnd = padLeft + plotW;
-    const yBase = padTop + plotH;
-    return `${line} L ${xEnd.toFixed(1)} ${yBase.toFixed(1)} L ${padLeft.toFixed(1)} ${yBase.toFixed(1)} Z`;
-  };
+    return visibleSeries.map((s) => {
+      const linePath = buildPath(s.values);
+      let areaPath = '';
+      if (s.values.length >= 2) {
+        const xEnd = padLeft + plotW;
+        const yBase = padTop + plotH;
+        areaPath = `${linePath} L ${xEnd.toFixed(1)} ${yBase.toFixed(1)} L ${padLeft.toFixed(1)} ${yBase.toFixed(1)} Z`;
+      }
+      return {
+        id: s.id,
+        color: s.color,
+        linePath,
+        areaPath,
+      };
+    });
+  }, [computedMax, padLeft, padTop, plotH, plotW, visibleSeries]);
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => Math.round(computedMax * t));
+  const yTicks = useMemo(
+    () => [0, 0.25, 0.5, 0.75, 1].map((t) => Math.round(computedMax * t)),
+    [computedMax]
+  );
 
   return (
     <div className="rounded-xl border border-border-subtle bg-surface p-4 flex flex-col gap-3">
@@ -162,7 +175,7 @@ export function TelemetryChart({
                 title="Zoom out chart"
                 disabled={zoomFactor <= 1}
                 onClick={() => stepZoom(-1)}
-                className="apple-btn apple-btn-ghost p-1 rounded-lg disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                className="apple-btn apple-btn-ghost p-1 rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -175,7 +188,7 @@ export function TelemetryChart({
                 title="Zoom in chart"
                 disabled={zoomFactor >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
                 onClick={() => stepZoom(1)}
-                className="apple-btn apple-btn-ghost p-1 rounded-lg disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                className="apple-btn apple-btn-ghost p-1 rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -185,7 +198,7 @@ export function TelemetryChart({
                   aria-label={`Reset zoom ${title}`}
                   title="Reset zoom"
                   onClick={resetZoom}
-                  className="apple-btn apple-btn-ghost p-1 rounded-lg cursor-pointer"
+                  className="apple-btn apple-btn-ghost p-1 rounded-full cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                 </button>
@@ -312,11 +325,11 @@ export function TelemetryChart({
                 })}
 
               {/* Areas & Lines */}
-              {visibleSeries.map((s) => (
+              {seriesPaths.map((s) => (
                 <g key={s.id}>
-                  <path d={buildArea(s.values)} fill={s.color} fillOpacity="0.10" />
+                  <path d={s.areaPath} fill={s.color} fillOpacity="0.10" />
                   <path
-                    d={buildPath(s.values)}
+                    d={s.linePath}
                     fill="none"
                     stroke={s.color}
                     strokeWidth="1.8"
@@ -379,4 +392,4 @@ export function TelemetryChart({
       )}
     </div>
   );
-}
+});

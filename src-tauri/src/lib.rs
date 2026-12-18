@@ -1,14 +1,22 @@
 use serde::Serialize;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+#[cfg(not(debug_assertions))]
+use std::net::TcpStream;
 use std::process::Command;
 use std::sync::Mutex;
+#[cfg(not(debug_assertions))]
 use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, RunEvent, State, WebviewWindow,
 };
-use tauri_plugin_shell::{process::CommandChild, ShellExt};
+use tauri_plugin_liquid_glass::LiquidGlassExt;
+#[cfg(target_os = "macos")]
+use tauri_plugin_liquid_glass::{GlassMaterialVariant, LiquidGlassConfig};
+use tauri_plugin_shell::process::CommandChild;
+#[cfg(not(debug_assertions))]
+use tauri_plugin_shell::ShellExt;
 
 pub struct SidecarState {
     pub port: u16,
@@ -23,6 +31,7 @@ struct TauriRuntimeInfo {
     app_version: String,
     window_label: String,
     backend_url: String,
+    native_glass_supported: bool,
 }
 
 #[derive(Serialize)]
@@ -72,6 +81,7 @@ fn get_tauri_runtime_info(
         app_version: app.package_info().version.to_string(),
         window_label: window.label().to_string(),
         backend_url: format!("http://127.0.0.1:{}", state.port),
+        native_glass_supported: app.liquid_glass().is_supported(),
     }
 }
 
@@ -176,11 +186,27 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_liquid_glass::init())
         .manage(SidecarState {
             port: sidecar_port,
             child: Mutex::new(None),
         })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            if app.liquid_glass().is_supported() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = app.liquid_glass().set_effect(
+                        &window,
+                        LiquidGlassConfig {
+                            enabled: true,
+                            corner_radius: 24.0,
+                            tint_color: None,
+                            variant: GlassMaterialVariant::Clear,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
             #[cfg(not(debug_assertions))]
             {
                 let data_dir = app

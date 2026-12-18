@@ -32,10 +32,10 @@ export function Button({
 }: ButtonProps) {
   const sizeClass =
     size === 'xs'
-      ? 'h-7 px-2.5 text-[12px] gap-1.5 rounded-lg'
+      ? 'h-7 px-3 text-[12px] gap-1.5 rounded-full'
       : size === 'sm'
-      ? 'h-8 px-3 text-[13px] gap-1.5 rounded-xl'
-      : 'h-9 px-4 text-[13px] gap-2 rounded-xl';
+      ? 'h-8 px-3.5 text-[13px] gap-1.5 rounded-full'
+      : 'h-9 px-4 text-[13px] gap-2 rounded-full';
 
   const variantClass =
     variant === 'primary'
@@ -120,7 +120,7 @@ export function SearchField({
 }: SearchFieldProps) {
   return (
     <div className={`relative flex items-center ${className}`}>
-      <Search className="w-4 h-4 text-muted absolute left-3 pointer-events-none" />
+      <Search className="w-4 h-4 text-muted absolute left-3.5 pointer-events-none z-10" />
       <input
         ref={inputRef}
         type="text"
@@ -128,9 +128,9 @@ export function SearchField({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`h-9 w-full rounded-lg bg-surface border border-border-subtle pl-9 ${
-          value || shortcut ? 'pr-16' : 'pr-3'
-        } text-[13px] text-primary placeholder:text-muted transition-colors hover:border-border-strong focus:outline-none focus:border-accent ${
+        className={`h-9 w-full rounded-full liquid-glass-search-well pl-9 ${
+          value || shortcut ? 'pr-16' : 'pr-3.5'
+        } text-[13px] text-primary placeholder:text-muted transition-colors focus:outline-none focus:border-accent ${
           mono ? 'font-mono' : ''
         }`}
       />
@@ -139,12 +139,12 @@ export function SearchField({
           type="button"
           onClick={() => onChange('')}
           aria-label="Clear search"
-          className="absolute right-2.5 p-1 rounded text-muted hover:text-primary hover:bg-hover cursor-pointer"
+          className="apple-btn apple-btn-ghost absolute right-2 p-1 rounded-full text-muted hover:text-primary cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       ) : shortcut ? (
-        <kbd className="absolute right-2.5 px-1.5 py-0.5 text-[11px] font-mono text-muted bg-elevated border border-border-subtle rounded pointer-events-none">
+        <kbd className="absolute right-2.5 px-2 py-0.5 text-[11px] font-mono text-muted bg-elevated/80 border border-border-subtle rounded-full pointer-events-none">
           {shortcut}
         </kbd>
       ) : null}
@@ -234,11 +234,11 @@ export function Select({
               onChange(options[nextIdx].value);
             }
           }}
-          className="apple-select-trigger apple-btn h-9 w-full rounded-xl pl-3 pr-8 text-[13px] text-primary text-left flex items-center justify-between focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer"
+          className="apple-select-trigger apple-btn h-9 w-full rounded-full pl-3.5 pr-8 text-[13px] text-primary text-left flex items-center justify-between focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer"
         >
           <span className="truncate">{currentOption ? currentOption.label : 'Select...'}</span>
           <ChevronDown
-            className={`w-4 h-4 text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-150 ${
+            className={`w-4 h-4 text-muted absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-150 ${
               open ? 'rotate-180' : ''
             }`}
           />
@@ -252,7 +252,7 @@ export function Select({
               alignRight ? 'right-0' : 'left-0'
             } ${
               openUp ? 'bottom-full mb-1.5 origin-bottom' : 'top-full mt-1.5 origin-top'
-            } rounded-xl p-1.5 z-50 max-h-64 overflow-y-auto min-w-full w-max max-w-[280px] space-y-0.5`}
+            } rounded-2xl p-1.5 z-50 max-h-72 overflow-y-auto min-w-full w-max max-w-[280px] space-y-0.5`}
           >
             {options.map((opt, idx) => {
               const selected = opt.value === value;
@@ -333,13 +333,15 @@ export function Switch({ checked, onChange, disabled = false, label, ariaLabel }
       aria-label={ariaLabel || label || 'Toggle switch'}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[22px] w-10 shrink-0 items-center rounded-full border transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
-        checked ? 'bg-[var(--accent-fill)] border-transparent shadow-sm' : 'bg-elevated border-border-strong'
+      className={`apple-btn relative inline-flex h-[24px] w-11 shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
+        checked
+          ? 'bg-[var(--accent-fill)] border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
+          : 'bg-[var(--glass-pill-bg)] border-[var(--glass-border)]'
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-          checked ? 'translate-x-[20px]' : 'translate-x-[2px]'
+        className={`pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-gradient-to-b from-white to-white/90 shadow-[0_2px_6px_rgba(0,0,0,0.32),inset_0_1px_0_#ffffff] transition-transform duration-150 ${
+          checked ? 'translate-x-[22px]' : 'translate-x-[2px]'
         }`}
       />
     </button>
@@ -432,7 +434,7 @@ export function Tooltip({ content, children }: { content: string; children: Reac
       {open && (
         <div
           role="tooltip"
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2.5 py-1 rounded-md bg-elevated border border-border-strong text-[12px] text-primary whitespace-nowrap shadow-lg z-50 pointer-events-none"
+          className="liquid-glass-panel apple-popover-zoom origin-bottom absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-3 py-1 rounded-full border text-[12px] text-primary whitespace-nowrap z-50 pointer-events-none"
         >
           {content}
         </div>

@@ -134,7 +134,7 @@ export function LiquidGlassBar({
   return <div className={`${variantClass} ${className}`}>{children}</div>;
 }
 
-export function FloatingServerControlBar({
+export const FloatingServerControlBar = React.memo(function FloatingServerControlBar({
   servers,
   selectedServerId,
   onSelectServer,
@@ -231,12 +231,13 @@ export function FloatingServerControlBar({
                   key={srv.id}
                   type="button"
                   role="menuitem"
+                  data-selected={selected}
                   onClick={() => {
                     onSelectServer(srv.id);
                     setSwitcherOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
-                    selected ? 'bg-white/[0.1] text-primary' : 'text-secondary hover:bg-white/[0.06] hover:text-primary'
+                  className={`apple-menu-item w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left cursor-pointer ${
+                    selected ? 'text-primary font-medium' : 'text-secondary hover:text-primary'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
@@ -255,7 +256,7 @@ export function FloatingServerControlBar({
         <LiquidGlassBar
           glassEnabled={glassEnabled}
           variant="dock"
-          className="h-14 rounded-2xl border px-3 flex items-center justify-between gap-3"
+          className="h-14 rounded-full border px-3.5 flex items-center justify-between gap-3"
         >
           {/* Left: Active / Selected Server Identity & Metrics */}
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -264,7 +265,7 @@ export function FloatingServerControlBar({
               onClick={() => setSwitcherOpen((o) => !o)}
               aria-label="Switch active server in control bar"
               aria-expanded={switcherOpen}
-              className="flex items-center gap-2.5 min-w-0 rounded-xl px-1.5 py-1 hover:bg-white/[0.06] transition-colors cursor-pointer text-left"
+              className="apple-btn apple-btn-ghost flex items-center gap-2.5 min-w-0 rounded-full px-2.5 py-1 cursor-pointer text-left"
             >
               <RuntimeIcon runtime={activeServer.runtime} size="sm" />
               <div className="min-w-0">
@@ -289,7 +290,7 @@ export function FloatingServerControlBar({
             </button>
           </div>
 
-          {/* Center: Native Transport Controls (Play/Stop, Restart) */}
+          {/* Center: Native Liquid Glass Transport Controls (Play/Stop, Restart) */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
@@ -297,7 +298,7 @@ export function FloatingServerControlBar({
               disabled={busyAction !== null}
               aria-label={running ? `Stop ${activeServer.name}` : `Start ${activeServer.name}`}
               title={running ? 'Stop Server' : 'Start Server'}
-              className="w-9 h-9 rounded-full inline-flex items-center justify-center bg-[var(--accent-fill)] text-[var(--accent-contrast)] hover:brightness-110 active:scale-95 transition-[transform,filter] disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="apple-btn apple-btn-primary w-9 h-9 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
             >
               {running ? (
                 <Square className="w-3.5 h-3.5 fill-current" />
@@ -312,11 +313,13 @@ export function FloatingServerControlBar({
               disabled={busyAction !== null}
               aria-label={`Restart ${activeServer.name}`}
               title="Restart Server"
-              className="w-8 h-8 rounded-full inline-flex items-center justify-center text-secondary hover:text-primary hover:bg-white/[0.08] transition-colors disabled:opacity-50 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent"
+              className="apple-btn apple-btn-outline w-8 h-8 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
             >
               <RotateCw className={`w-3.5 h-3.5 ${busyAction === 'restart' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             </button>
           </div>
+
+          <span aria-hidden="true" className="hidden sm:block h-6 w-px bg-[var(--glass-border)] opacity-70 shrink-0" />
 
           {/* Right: Quick Destinations (Logs, Terminal, Servers) */}
           <div className="flex items-center gap-1 shrink-0">
@@ -325,7 +328,7 @@ export function FloatingServerControlBar({
               onClick={() => onNavigate('logs')}
               aria-label="Open Logs"
               title="Open Logs"
-              className="h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium text-secondary hover:text-primary hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap"
+              className="apple-btn apple-btn-ghost h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
             >
               <ScrollText className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Logs</span>
@@ -336,7 +339,7 @@ export function FloatingServerControlBar({
               onClick={() => onNavigate('terminal')}
               aria-label="Open Terminal"
               title="Open Terminal"
-              className="h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium text-secondary hover:text-primary hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap"
+              className="apple-btn apple-btn-ghost h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
             >
               <Terminal className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Terminal</span>
@@ -347,7 +350,7 @@ export function FloatingServerControlBar({
               onClick={() => onNavigate('servers')}
               aria-label="All Servers"
               title="Manage Servers"
-              className="w-8 h-8 rounded-full inline-flex items-center justify-center text-secondary hover:text-primary hover:bg-white/[0.08] transition-colors cursor-pointer"
+              className="apple-btn apple-btn-outline w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
             >
               <Server className="w-3.5 h-3.5" />
             </button>
@@ -356,4 +359,4 @@ export function FloatingServerControlBar({
       </div>
     </div>
   );
-}
+});

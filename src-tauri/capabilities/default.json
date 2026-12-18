@@ -15,6 +15,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-start-dragging",
     "shell:default",
+    "liquid-glass:default",
     {
       "identifier": "shell:allow-execute",
       "allow": [

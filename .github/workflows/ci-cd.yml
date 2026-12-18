@@ -63,6 +63,33 @@ jobs:
           curl -sf http://127.0.0.1:3919/api/metrics | grep -q '"current"'
           curl -sf http://127.0.0.1:3919/api/servers | grep -q '"servers"'
 
+  docker-verify:
+    name: Docker Image Build & Smoke Test
+    needs: ci-verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t serverhub:ci .
+
+      - name: Run & verify Docker container
+        run: |
+          docker run -d --name serverhub-smoke -p 3930:3000 -v serverhub_ci_data:/app/data serverhub:ci
+          trap "docker logs serverhub-smoke || true; docker rm -f serverhub-smoke || true; docker volume rm serverhub_ci_data || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3930/api/health | grep -q '"ok":true'; then
+              echo "Docker container health OK"
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:3930/ | grep -q '<div id="root">'
+          curl -sf http://127.0.0.1:3930/api/health | grep -q '"ok":true'
+          curl -sf http://127.0.0.1:3930/api/metrics | grep -q '"current"'
+          curl -sf http://127.0.0.1:3930/api/servers | grep -q '"servers"'
+
   build-desktop:
     name: Build Universal App (${{ matrix.os_label }})
     needs: ci-verify
@@ -102,7 +129,7 @@ jobs:
         if: matrix.runner == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev build-essential curl wget file
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -133,8 +160,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: 'ServerHub ${{ github.ref_name }}'
-          releaseBody: 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).'
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ServerHub {0}', github.ref_name) || '' }}
+          releaseBody: ${{ startsWith(github.ref, 'refs/tags/v') && 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).' || '' }}
           releaseDraft: true
           prerelease: false
           args: --target ${{ matrix.target }}

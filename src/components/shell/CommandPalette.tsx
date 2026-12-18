@@ -93,6 +93,7 @@ export function CommandPalette() {
   }, [commandPaletteOpen, setCommandPaletteQuery]);
 
   const actions = useMemo<CommandAction[]>(() => {
+    if (!commandPaletteOpen) return [];
     const navRoutes: Array<{ id: RouteId; label: string; hint: string; icon: React.ReactNode }> = [
       { id: 'dashboard', label: 'Dashboard', hint: 'Host overview & telemetry', icon: <LayoutDashboard className="w-4 h-4" /> },
       { id: 'servers', label: 'Servers', hint: 'Manage local runtimes', icon: <Server className="w-4 h-4" /> },
@@ -306,6 +307,7 @@ export function CommandPalette() {
     });
   }, [
     alerts,
+    commandPaletteOpen,
     commandPaletteQuery,
     groups,
     incidents,
@@ -363,7 +365,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4 apple-backdrop-fade"
+      className="fixed inset-0 z-50 bg-black/50 flex items-start justify-center pt-[12vh] px-4 apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setCommandPaletteOpen(false);
       }}
@@ -372,9 +374,9 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="Spotlight Search & Command Palette"
-        className={`w-full max-w-2xl rounded-[22px] border overflow-hidden apple-modal-zoom ${
+        className={`w-full max-w-2xl rounded-[24px] border overflow-hidden apple-modal-zoom ${
           glassEnabled
-            ? 'liquid-glass-panel'
+            ? 'liquid-glass-panel liquid-glass-modal'
             : 'bg-surface border-border-strong shadow-2xl'
         }`}
       >
@@ -389,7 +391,7 @@ export function CommandPalette() {
             placeholder="Search servers, views, logs, alerts, or actions..."
             className="flex-1 bg-transparent text-[15px] text-primary placeholder:text-muted rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
           />
-          <kbd className="px-2 py-0.5 text-[11px] font-mono text-secondary bg-white/[0.06] border border-border-subtle rounded-full">
+          <kbd className="px-2 py-0.5 text-[11px] font-mono text-secondary bg-elevated/60 border border-border-subtle rounded-full">
             Esc
           </kbd>
         </div>
@@ -402,12 +404,12 @@ export function CommandPalette() {
                 key={f.id}
                 type="button"
                 onClick={() => setScope(f.id)}
-                className={`h-7 px-3 rounded-full text-[12px] whitespace-nowrap transition-colors cursor-pointer ${
+                className={`apple-segment-item h-7 px-3 rounded-full text-[12px] whitespace-nowrap cursor-pointer ${
                   active
                     ? glassEnabled
                       ? 'liquid-glass-active-pill text-primary font-semibold'
                       : 'bg-elevated text-primary font-semibold border border-border-subtle'
-                    : 'text-secondary font-medium hover:text-primary hover:bg-white/[0.05]'
+                    : 'text-secondary font-medium hover:text-primary hover:bg-hover/40'
                 }`}
               >
                 {f.label}
@@ -433,8 +435,8 @@ export function CommandPalette() {
                     item.run();
                     setCommandPaletteOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
-                    active ? 'bg-white/[0.11] text-primary' : 'text-secondary hover:bg-white/[0.05]'
+                  className={`apple-menu-item w-full flex items-center justify-between gap-3 px-3 py-2 text-left cursor-pointer ${
+                    active ? 'bg-hover/70 text-primary' : 'text-secondary'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">

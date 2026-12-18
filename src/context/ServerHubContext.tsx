@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '../shared/defaults';
 import type {
   ActivityItem,
@@ -20,7 +20,7 @@ import type {
 } from '../shared/types';
 import { api } from '../lib/api';
 import { apiUrl } from '../lib/apiBase';
-import { setPreferNativeTauriBridge } from '../lib/tauriBridge';
+import { setPreferNativeTauriBridge, syncNativeLiquidGlass } from '../lib/tauriBridge';
 import { useToast } from '../components/ui/Toast';
 
 export interface MetricPoint {
@@ -231,6 +231,7 @@ function applyAppearanceToDom(settings: AppSettings) {
   root.style.setProperty('--ui-zoom', String(clampedZoom / 100));
   root.style.setProperty('--mono-font-family', MONO_FONT_MAP[monoFont] || MONO_FONT_MAP.jetbrains);
   setPreferNativeTauriBridge(settings.developerMode.preferNativeTauriBridge);
+  return resolvedTheme;
 }
 
 const VALID_ROUTES = new Set<RouteId>([
@@ -374,11 +375,21 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
 
   // Apply appearance dynamically & respond to OS color scheme changes when theme === 'system'
   useEffect(() => {
-    applyAppearanceToDom(settings);
+    const resolvedTheme = applyAppearanceToDom(settings);
+    void syncNativeLiquidGlass({
+      enabled: settings.appearance.glassEffects,
+      theme: resolvedTheme,
+    });
     maxLogBufferRef.current = settings.logs.maxBufferLines || 2000;
     if (settings.appearance.theme !== 'system') return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => applyAppearanceToDom(settings);
+    const onChange = () => {
+      const updatedTheme = applyAppearanceToDom(settings);
+      void syncNativeLiquidGlass({
+        enabled: settings.appearance.glassEffects,
+        theme: updatedTheme,
+      });
+    };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [settings]);
@@ -392,23 +403,25 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('metrics', (ev) => {
       try {
         const snapshot = JSON.parse((ev as MessageEvent).data) as HostMetricsSnapshot;
-        setStreamConnected(true);
-        setMetrics(snapshot);
-        setMetricsHistory((prev) => {
-          const next = [
-            ...prev,
-            {
-              timestamp: snapshot.timestamp,
-              cpuPercent: snapshot.cpuPercent,
-              ramUsedMb: snapshot.ramUsedMb,
-              ramTotalMb: snapshot.ramTotalMb,
-              ramPercent: snapshot.ramPercent,
-              diskPercent: snapshot.diskPercent,
-              networkRxKbps: snapshot.networkRxKbps,
-              networkTxKbps: snapshot.networkTxKbps,
-            },
-          ];
-          return next.slice(-600);
+        startTransition(() => {
+          setStreamConnected(true);
+          setMetrics(snapshot);
+          setMetricsHistory((prev) => {
+            const next = [
+              ...prev,
+              {
+                timestamp: snapshot.timestamp,
+                cpuPercent: snapshot.cpuPercent,
+                ramUsedMb: snapshot.ramUsedMb,
+                ramTotalMb: snapshot.ramTotalMb,
+                ramPercent: snapshot.ramPercent,
+                diskPercent: snapshot.diskPercent,
+                networkRxKbps: snapshot.networkRxKbps,
+                networkTxKbps: snapshot.networkTxKbps,
+              },
+            ];
+            return next.slice(-600);
+          });
         });
       } catch {
         // ignore parse errors
@@ -418,7 +431,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('servers', (ev) => {
       try {
         const list = JSON.parse((ev as MessageEvent).data) as ManagedServer[];
-        setServers(list);
+        startTransition(() => setServers(list));
       } catch {
         // ignore
       }
@@ -427,10 +440,12 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('log', (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as LogEntry;
-        setLogs((prev) => {
-          const next = [...prev, entry];
-          const max = maxLogBufferRef.current || 2000;
-          return next.length > max ? next.slice(next.length - max) : next;
+        startTransition(() => {
+          setLogs((prev) => {
+            const next = [...prev, entry];
+            const max = maxLogBufferRef.current || 2000;
+            return next.length > max ? next.slice(next.length - max) : next;
+          });
         });
       } catch {
         // ignore
@@ -440,7 +455,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('alerts', (ev) => {
       try {
         const nextAlerts = JSON.parse((ev as MessageEvent).data) as AlertItem[];
-        setAlerts(nextAlerts);
+        startTransition(() => setAlerts(nextAlerts));
       } catch {
         // ignore
       }
@@ -459,7 +474,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('incident', (ev) => {
       try {
         const inc = JSON.parse((ev as MessageEvent).data) as IncidentEvent;
-        setIncidents((prev) => [inc, ...prev].slice(0, 150));
+        startTransition(() => setIncidents((prev) => [inc, ...prev].slice(0, 150)));
       } catch {
         // ignore
       }
@@ -468,7 +483,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('webhook', (ev) => {
       try {
         const wh = JSON.parse((ev as MessageEvent).data) as WebhookEvent;
-        setWebhooks((prev) => [wh, ...prev].slice(0, 150));
+        startTransition(() => setWebhooks((prev) => [wh, ...prev].slice(0, 150)));
       } catch {
         // ignore
       }

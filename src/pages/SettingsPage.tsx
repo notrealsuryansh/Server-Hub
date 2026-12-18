@@ -266,14 +266,14 @@ export function SettingsPage() {
         key={id}
         type="button"
         onClick={() => patchSection('appearance', { theme: id })}
-        className={`apple-btn rounded-xl border p-3 text-left cursor-pointer ${
+        className={`apple-btn rounded-2xl border p-3 text-left cursor-pointer ${
           active
-            ? 'border-accent bg-accent/10 shadow-sm'
+            ? 'liquid-glass-active-pill border-accent/70 shadow-sm'
             : 'border-border-subtle bg-elevated/35 hover:border-border-strong'
         }`}
       >
         <div
-          className="h-16 rounded-lg border border-black/15 p-2 flex flex-col justify-between mb-2.5"
+          className="h-16 rounded-xl border border-black/15 p-2 flex flex-col justify-between mb-2.5"
           style={{ backgroundColor: previewBg }}
         >
           <div className="flex items-center justify-between">
@@ -314,7 +314,7 @@ export function SettingsPage() {
 
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* Secondary Settings Navigation (216px) */}
-        <aside className="w-full lg:w-[216px] shrink-0 rounded-xl border border-border-subtle bg-surface p-2">
+        <aside className="w-full lg:w-[216px] shrink-0 rounded-2xl border border-border-subtle liquid-glass-panel p-2">
           <nav aria-label="Settings Categories" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-0.5">
             {CATEGORIES.map((cat) => {
               const Icon = cat.icon;
@@ -327,7 +327,7 @@ export function SettingsPage() {
                   className={`apple-btn flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-left cursor-pointer ${
                     active
                       ? 'liquid-glass-active-pill text-primary'
-                      : 'text-secondary hover:text-primary hover:bg-hover/60 border border-transparent'
+                      : 'apple-btn-ghost text-secondary hover:text-primary hover:bg-hover/60 border border-transparent'
                   }`}
                 >
                   <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-accent' : 'text-muted'}`} />
@@ -339,7 +339,7 @@ export function SettingsPage() {
         </aside>
 
         {/* Main Settings Workspace (800-1000px) */}
-        <div className="flex-1 w-full max-w-[920px] rounded-xl border border-border-subtle bg-surface p-6 md:p-7">
+        <div className="flex-1 w-full max-w-[920px] rounded-2xl border border-border-subtle bg-surface p-6 md:p-7">
           {category === 'general' && (
             <div>
               <h2 className="section-title">General</h2>
@@ -1935,6 +1935,12 @@ export function SettingsPage() {
                       <div className="flex justify-between">
                         <span className="text-secondary">Window Label</span>
                         <span className="font-mono text-primary">{bridgeInfo?.windowLabel || 'browser-tab'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-secondary">macOS Liquid Glass</span>
+                        <span className={`font-mono ${bridgeInfo?.nativeGlassSupported ? 'text-success' : 'text-secondary'}`}>
+                          {bridgeInfo?.nativeGlassSupported ? 'NSGlassEffectView Active' : 'CSS Specular Fallback'}
+                        </span>
                       </div>
                     </div>
                   )}

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (only used when creating a draft release manually)'
+        description: 'Optional custom release tag (defaults to v<version>-build.<run_number>)'
         required: false
         default: ''
 
@@ -165,11 +165,6 @@ jobs:
           TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('ServerHub {0}', github.ref_name) || (inputs.release_tag != '' && format('ServerHub {0}', inputs.release_tag)) || '' }}
-          releaseBody: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') && 'Standalone universal ServerHub desktop release (embedded backend + React UI + Tauri v2).' || '' }}
-          releaseDraft: false
-          prerelease: false
           args: --target ${{ matrix.target }}
 
       - name: Upload built desktop installers
@@ -180,3 +175,66 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/**/*
             src-tauri/target/release/bundle/**/*
           if-no-files-found: warn
+
+  publish-release:
+    name: Publish Automated GitHub Release
+    needs: [build-desktop, docker-verify]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all platform installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: serverhub-*
+          path: release-artifacts
+
+      - name: Collect installers & generate SHA256 checksums
+        run: |
+          mkdir -p release-assets
+          find release-artifacts -type f \( \
+            -name '*.exe' -o \
+            -name '*.msi' -o \
+            -name '*.dmg' -o \
+            -name '*.deb' -o \
+            -name '*.rpm' -o \
+            -name '*.AppImage' \
+          \) -exec cp -v {} release-assets/ \;
+
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "No installer files found to publish."
+            exit 1
+          fi
+
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Resolve release tag & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          APP_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="v${APP_VERSION}-build.${{ github.run_number }}"
+          fi
+
+          echo "Publishing GitHub Release: $RELEASE_TAG"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "ServerHub ${RELEASE_TAG}" \
+              --generate-notes
+          fi

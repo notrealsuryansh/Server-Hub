@@ -3,6 +3,7 @@ import {
   Braces,
   CheckCircle2,
   Copy,
+  Database,
   FileCode2,
   FolderSearch,
   Layers,
@@ -10,11 +11,17 @@ import {
   Plus,
   Server,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Upload,
   XCircle,
 } from 'lucide-react';
-import type { ManagedServer, ServerRuntime } from '../../shared/types';
+import type {
+  DatabasePartitionEngine,
+  ManagedServer,
+  ServerPartitionsConfig,
+  ServerRuntime,
+} from '../../shared/types';
 import {
   draftsToJson,
   formatJsonString,
@@ -23,8 +30,10 @@ import {
   validateJsonString,
   type BatchServerDraft,
 } from '../../shared/configImport';
+import { hasAnyPartitionEnabled, pickNextFreePort } from '../../shared/partitions';
 import { api } from '../../lib/api';
 import { useServerHub } from '../../context/ServerHubContext';
+import { PartitionEditor } from '../servers/PartitionEditor';
 import { Dialog } from '../ui/DialogAndMenu';
 import { Button, Checkbox, Input, Select, Switch, Tabs } from '../ui/Primitives';
 import { ALL_RUNTIME_OPTIONS } from '../ui/RuntimeIcon';
@@ -82,7 +91,7 @@ export function ServerFormDialog({
   onClose: () => void;
   editing?: ManagedServer | null;
 }) {
-  const { groups, settings, detectedRuntimes, saveServer } = useServerHub();
+  const { servers, groups, settings, detectedRuntimes, saveServer } = useServerHub();
   const { pushToast } = useToast();
 
   const [name, setName] = useState('');
@@ -93,6 +102,8 @@ export function ServerFormDialog({
   const [groupId, setGroupId] = useState('');
   const [ramLimitMb, setRamLimitMb] = useState('1024');
   const [autoRestart, setAutoRestart] = useState(settings.processManagement.defaultAutoRestart);
+  const [partitions, setPartitions] = useState<ServerPartitionsConfig>({});
+  const [showPartitions, setShowPartitions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -108,6 +119,8 @@ export function ServerFormDialog({
       setGroupId(editing.groupId || '');
       setRamLimitMb(String(editing.ramLimitMb || 1024));
       setAutoRestart(editing.autoRestart);
+      setPartitions(editing.partitions || {});
+      setShowPartitions(hasAnyPartitionEnabled(editing.partitions));
     } else {
       setName('');
       setRuntime('node');
@@ -117,8 +130,21 @@ export function ServerFormDialog({
       setGroupId('');
       setRamLimitMb('1024');
       setAutoRestart(settings.processManagement.defaultAutoRestart);
+      setPartitions({});
+      setShowPartitions(false);
     }
   }, [editing, open, settings]);
+
+  const handleAssignFreePort = () => {
+    const used = new Set<number>([3000]);
+    for (const s of servers) {
+      if (editing && s.id === editing.id) continue;
+      if (s.port) used.add(s.port);
+    }
+    const free = pickNextFreePort(used, 4000);
+    setPort(String(free));
+    pushToast('info', `Assigned free port ${free}`);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,6 +161,7 @@ export function ServerFormDialog({
         groupId: groupId || null,
         ramLimitMb: Number(ramLimitMb) || 1024,
         autoRestart,
+        partitions,
       });
       pushToast('success', editing ? 'Server updated' : 'Server configured', name.trim());
       onClose();
@@ -149,6 +176,7 @@ export function ServerFormDialog({
     <Dialog
       open={open}
       onClose={onClose}
+      maxWidth={showPartitions ? 'max-w-3xl' : 'max-w-xl'}
       title={editing ? `Edit ${editing.name}` : 'Add Server'}
       description="Configure a local process command to launch, monitor, and capture logs."
       footer={
@@ -219,14 +247,26 @@ export function ServerFormDialog({
             value={cwd}
             onChange={(e) => setCwd(e.target.value)}
           />
-          <Input
-            label="Port (Optional)"
-            mono
-            type="number"
-            placeholder="8080"
-            value={port}
-            onChange={(e) => setPort(e.target.value)}
-          />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-medium text-primary">Port</span>
+              <button
+                type="button"
+                onClick={handleAssignFreePort}
+                className="text-[11px] font-mono text-accent hover:underline cursor-pointer"
+              >
+                Free Port
+              </button>
+            </div>
+            <Input
+              aria-label="Port (Optional)"
+              mono
+              type="number"
+              placeholder="Auto / 4000"
+              value={port}
+              onChange={(e) => setPort(e.target.value)}
+            />
+          </div>
           <Input
             label="RAM Target (MB)"
             mono
@@ -255,6 +295,34 @@ export function ServerFormDialog({
           </div>
           <Switch checked={autoRestart} onChange={setAutoRestart} ariaLabel="Auto-restart" />
         </div>
+
+        <div className="pt-2 border-t border-border-subtle space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-primary">
+                <Database className="w-3.5 h-3.5 text-accent" />
+                <span>Isolated Service Partitions (Redis, DB, Qdrant)</span>
+              </div>
+              <div className="text-[12px] text-secondary">
+                Assign separate Redis DB/prefix, database schema/file, Qdrant collections, and data dir.
+              </div>
+            </div>
+            <Switch
+              checked={showPartitions}
+              onChange={setShowPartitions}
+              ariaLabel="Toggle isolated service partitions"
+            />
+          </div>
+          {showPartitions && (
+            <PartitionEditor
+              serverName={name || editing?.name || 'server'}
+              serverId={editing?.id}
+              existingServers={servers}
+              value={partitions}
+              onChange={setPartitions}
+            />
+          )}
+        </div>
       </form>
     </Dialog>
   );
@@ -276,6 +344,12 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
   const [groupMode, setGroupMode] = useState<'none' | 'existing' | 'new'>('none');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
+  const [autoAssignPorts, setAutoAssignPorts] = useState(true);
+  const [isolatePartitions, setIsolatePartitions] = useState(true);
+  const [partitionEngine, setPartitionEngine] = useState<DatabasePartitionEngine>('sqlite');
+  const [includeRedis, setIncludeRedis] = useState(true);
+  const [includeDatabase, setIncludeDatabase] = useState(true);
+  const [includeQdrant, setIncludeQdrant] = useState(false);
 
   const [discoveredFiles, setDiscoveredFiles] = useState<
     Array<{
@@ -396,7 +470,7 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
     setter((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   };
 
-  const applyStackTemplate = (kind: 'fullstack' | 'python' | 'blank3') => {
+  const applyStackTemplate = (kind: 'fullstack' | 'python' | 'qdrant' | 'blank3') => {
     const cwd = settings.general.defaultProjectsPath || '.';
     if (kind === 'fullstack') {
       setBatchDrafts([
@@ -436,6 +510,59 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
       ]);
       setGroupMode('new');
       setNewGroupName('Full-Stack App');
+    } else if (kind === 'qdrant') {
+      setBatchDrafts([
+        {
+          key: `tpl-q-api-${Date.now()}`,
+          selected: true,
+          name: 'RAG API',
+          runtime: 'node',
+          command: 'node server.js',
+          cwd,
+          port: 4100,
+          autoRestart: true,
+          ramLimitMb: 1024,
+        },
+        {
+          key: `tpl-q-redis-${Date.now() + 1}`,
+          selected: true,
+          name: 'RAG Redis',
+          runtime: 'redis',
+          command: 'redis-server --port 6380',
+          cwd,
+          port: 6380,
+          autoRestart: true,
+          ramLimitMb: 512,
+        },
+        {
+          key: `tpl-q-vec-${Date.now() + 2}`,
+          selected: true,
+          name: 'Qdrant Vector DB',
+          runtime: 'qdrant',
+          command: 'qdrant',
+          cwd,
+          port: 6333,
+          autoRestart: true,
+          ramLimitMb: 1024,
+        },
+        {
+          key: `tpl-q-worker-${Date.now() + 3}`,
+          selected: true,
+          name: 'Embeddings Worker',
+          runtime: 'node',
+          command: 'node worker.js',
+          cwd,
+          port: null,
+          autoRestart: true,
+          ramLimitMb: 512,
+        },
+      ]);
+      setGroupMode('new');
+      setNewGroupName('Full-Stack + Qdrant');
+      setIsolatePartitions(true);
+      setIncludeRedis(true);
+      setIncludeDatabase(true);
+      setIncludeQdrant(true);
     } else if (kind === 'python') {
       setBatchDrafts([
         {
@@ -513,12 +640,28 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
           autoRestart: s.autoRestart,
           ramLimitMb: s.ramLimitMb,
         })),
+        autoAssignPorts,
+        isolatePartitions,
+        ...(isolatePartitions
+          ? {
+              partitionServices: {
+                redis: includeRedis,
+                database: includeDatabase,
+                databaseEngine: partitionEngine,
+                qdrant: includeQdrant,
+              },
+            }
+          : {}),
         ...grp,
       });
       pushToast(
         'success',
         `Configured ${res.createdCount} server${res.createdCount === 1 ? '' : 's'}`,
-        res.group ? `Assigned to group "${res.group.name}"` : undefined
+        res.group
+          ? `Assigned to group "${res.group.name}"${isolatePartitions ? ' with isolated partitions' : ''}`
+          : isolatePartitions
+            ? 'Isolated partitions assigned'
+            : undefined
       );
       onClose();
     } catch (err) {
@@ -593,6 +736,44 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
           options={groups.map((g) => ({ value: g.id, label: g.name }))}
           className="w-48"
         />
+      )}
+    </div>
+  );
+
+  const renderIsolationControls = () => (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-elevated/25 px-3 py-2.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-4">
+        <Checkbox
+          checked={autoAssignPorts}
+          onChange={setAutoAssignPorts}
+          label="Auto-assign unique free ports"
+        />
+        <Checkbox
+          checked={isolatePartitions}
+          onChange={setIsolatePartitions}
+          label="Isolate service partitions per server"
+        />
+      </div>
+      {isolatePartitions && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Checkbox checked={includeRedis} onChange={setIncludeRedis} label="Redis" />
+          <Checkbox checked={includeDatabase} onChange={setIncludeDatabase} label="DB" />
+          {includeDatabase && (
+            <Select
+              ariaLabel="Default partition database engine"
+              value={partitionEngine}
+              onChange={(v) => setPartitionEngine(v as DatabasePartitionEngine)}
+              options={[
+                { value: 'sqlite', label: 'SQLite' },
+                { value: 'postgres', label: 'Postgres' },
+                { value: 'mysql', label: 'MySQL' },
+                { value: 'mongodb', label: 'MongoDB' },
+              ]}
+              className="w-28"
+            />
+          )}
+          <Checkbox checked={includeQdrant} onChange={setIncludeQdrant} label="Qdrant" />
+        </div>
       )}
     </div>
   );
@@ -966,6 +1147,7 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
                 </div>
 
                 {renderGroupSelector()}
+                {renderIsolationControls()}
                 {renderDraftRows(importDrafts, setImportDrafts, false)}
               </div>
             )}
@@ -1008,6 +1190,14 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
                 >
                   Python Stack
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<Sparkles className="w-3.5 h-3.5" />}
+                  onClick={() => applyStackTemplate('qdrant')}
+                >
+                  Full-Stack + Qdrant
+                </Button>
               </div>
               <span className="text-[12px] text-secondary font-mono tabular-nums">
                 {selectedBatchCount} ready to create
@@ -1015,6 +1205,7 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
             </div>
 
             {renderGroupSelector()}
+            {renderIsolationControls()}
             {renderDraftRows(batchDrafts, setBatchDrafts, true)}
           </div>
         )}

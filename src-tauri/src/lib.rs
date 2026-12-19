@@ -3,6 +3,7 @@ use std::net::TcpListener;
 #[cfg(not(debug_assertions))]
 use std::net::TcpStream;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 #[cfg(not(debug_assertions))]
 use std::time::{Duration, Instant};
@@ -21,6 +22,10 @@ use tauri_plugin_shell::ShellExt;
 pub struct SidecarState {
     pub port: u16,
     pub child: Mutex<Option<CommandChild>>,
+}
+
+pub struct UpdaterState {
+    pub configured: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -167,6 +172,23 @@ fn ping_native_bridge(state: State<'_, SidecarState>) -> serde_json::Value {
     })
 }
 
+#[tauri::command]
+fn is_updater_configured(state: State<'_, UpdaterState>) -> bool {
+    state.configured.load(Ordering::Relaxed)
+}
+
+#[cfg(desktop)]
+fn has_updater_pubkey(app: &AppHandle) -> bool {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|cfg| cfg.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
 fn shutdown_sidecar(app: &AppHandle) {
     let state = app.state::<SidecarState>();
     let child = state.child.lock().ok().and_then(|mut guard| guard.take());
@@ -185,12 +207,29 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_liquid_glass::init())
         .manage(SidecarState {
             port: sidecar_port,
             child: Mutex::new(None),
         })
+        .manage(UpdaterState {
+            configured: AtomicBool::new(false),
+        })
         .setup(move |app| {
+            #[cfg(desktop)]
+            if has_updater_pubkey(app.handle()) {
+                match app.handle().plugin(tauri_plugin_updater::Builder::new().build()) {
+                    Ok(()) => {
+                        app.state::<UpdaterState>()
+                            .configured
+                            .store(true, Ordering::Relaxed);
+                    }
+                    Err(err) => {
+                        eprintln!("ServerHub updater plugin disabled: {err}");
+                    }
+                }
+            }
             #[cfg(target_os = "macos")]
             if app.liquid_glass().is_supported() {
                 if let Some(window) = app.get_webview_window("main") {
@@ -295,7 +334,8 @@ pub fn run() {
             window_close_or_hide,
             run_git_native,
             detect_runtime_native,
-            ping_native_bridge
+            ping_native_bridge,
+            is_updater_configured
         ])
         .build(tauri::generate_context!())
         .expect("error while building ServerHub Tauri application");

@@ -13,6 +13,7 @@ import type { ProcessManager } from './processManager';
 import { detectInstalledRuntimes } from './runtimeDetector';
 import type { LocalStore } from './store';
 import { listActivePorts } from './systemMetrics';
+import { detectPartitionCollisions } from '../src/shared/partitions';
 
 export interface DoctorDeps {
   store: LocalStore;
@@ -130,6 +131,27 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<DoctorReport> {
         },
       });
     }
+  }
+
+  // 2b. Check isolated service partition collisions (Redis DB/prefix, Database name/file, Qdrant collection/storage)
+  const partitionCollisions = detectPartitionCollisions(servers);
+  for (const col of partitionCollisions) {
+    checks.push({
+      id: `partition-${col.id}`,
+      category: 'environment',
+      severity: col.severity,
+      serverId: col.serverIds[0] || null,
+      serverName: col.serverNames.join(', '),
+      title: `Shared ${col.service} partition detected`,
+      detail: col.message,
+      recommendation: 'Auto-isolate partitions from the Servers or Groups view so each server uses its own Redis DB/prefix, database, and Qdrant collection.',
+      fixAction: {
+        id: `nav-partitions-${col.id}`,
+        label: 'Open Servers',
+        actionType: 'navigate',
+        targetRoute: 'servers',
+      },
+    });
   }
 
   // 3. Per-server workspace path, dependency, .env.example, crash, and git diagnostics

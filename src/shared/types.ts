@@ -32,11 +32,80 @@ export type ServerRuntime =
   | 'redis'
   | 'postgres'
   | 'mysql'
+  | 'mongodb'
+  | 'sqlite'
+  | 'qdrant'
   | 'nginx'
   | 'powershell'
   | 'bash'
   | 'docker'
   | 'custom';
+
+export type DatabasePartitionEngine = 'sqlite' | 'postgres' | 'mysql' | 'mongodb';
+
+export interface RedisPartitionConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  dbIndex: number;
+  keyPrefix: string;
+  password?: string;
+  managed?: boolean;
+  storagePath?: string;
+}
+
+export interface DatabasePartitionConfig {
+  enabled: boolean;
+  engine: DatabasePartitionEngine;
+  host: string;
+  port: number;
+  databaseName: string;
+  schema: string;
+  username?: string;
+  password?: string;
+  filePath?: string;
+  managed?: boolean;
+}
+
+export interface QdrantPartitionConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  grpcPort: number;
+  collectionPrefix: string;
+  apiKey?: string;
+  storagePath?: string;
+  managed?: boolean;
+}
+
+export interface CustomPartitionEntry {
+  id: string;
+  label: string;
+  envPrefix: string;
+  host: string;
+  port: number;
+  namespace: string;
+  storagePath?: string;
+}
+
+export interface ServerPartitionsConfig {
+  isolatedDataDir?: boolean;
+  dataDir?: string;
+  redis?: RedisPartitionConfig;
+  database?: DatabasePartitionConfig;
+  qdrant?: QdrantPartitionConfig;
+  custom?: CustomPartitionEntry[];
+}
+
+export interface PartitionCollision {
+  id: string;
+  service: 'dataDir' | 'redis' | 'database' | 'qdrant' | 'custom';
+  severity: 'warning' | 'critical';
+  serverIds: string[];
+  serverNames: string[];
+  key: string;
+  message: string;
+}
 
 export interface DetectedRuntimeInfo {
   id: ServerRuntime;
@@ -68,6 +137,7 @@ export interface ManagedServer {
   uptimeSeconds: number;
   restartCount: number;
   lastExitCode: number | null;
+  partitions?: ServerPartitionsConfig;
   createdAt: string;
   updatedAt: string;
 }

@@ -409,7 +409,10 @@ export async function getGitDiff(
 
 function runBoundedPreCommit(command: string, cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('/bin/bash', ['-lc', command], {
+    const isWin = process.platform === 'win32';
+    const shellBin = isWin ? process.env.COMSPEC || 'cmd.exe' : '/bin/bash';
+    const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-lc', command];
+    const child = spawn(shellBin, shellArgs, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

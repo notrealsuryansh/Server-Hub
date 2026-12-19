@@ -9,6 +9,7 @@ import {
   Cpu,
   Database,
   Download,
+  ExternalLink,
   GitBranch,
   Globe,
   Info,
@@ -38,9 +39,15 @@ import type {
 import { api } from '../lib/api';
 import { downloadTextFile, formatBytes } from '../lib/format';
 import {
+  checkForAppUpdate,
+  GITHUB_RELEASES_URL,
   getBridgeDiagnostics,
   getDesktopBridgeInfo,
+  installAppUpdate,
+  isAppUpdaterConfigured,
   pingDesktopBridge,
+  type AppUpdateProgress,
+  type AppUpdateStatus,
   type BridgeDiagnosticEntry,
   type TauriRuntimeInfo,
 } from '../lib/tauriBridge';
@@ -108,6 +115,11 @@ export function SettingsPage() {
   const [pingingBridge, setPingingBridge] = useState(false);
   const [runtimeArch, setRuntimeArch] = useState<Awaited<ReturnType<typeof api.getRuntimeArchitecture>> | null>(null);
   const [loadingArch, setLoadingArch] = useState(false);
+  const [updaterConfigured, setUpdaterConfigured] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
 
   const loadDeveloperTelemetry = async (refresh = false) => {
     setLoadingArch(true);
@@ -128,7 +140,44 @@ export function SettingsPage() {
     if (category === 'developer') {
       void loadDeveloperTelemetry(false);
     }
+    if (category === 'about') {
+      void isAppUpdaterConfigured().then(setUpdaterConfigured);
+    }
   }, [category, settings.developerMode.preferNativeTauriBridge]);
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateProgress(null);
+    try {
+      const result = await checkForAppUpdate();
+      setUpdateStatus(result);
+      if (result.status === 'available') {
+        pushToast('info', `Update v${result.latestVersion} available`, result.canInstallInApp ? 'Ready to download and install in-app.' : 'Download the latest build from GitHub Releases.');
+      } else if (result.status === 'up-to-date') {
+        pushToast('success', 'ServerHub is up to date', `Version ${result.currentVersion}`);
+      } else if (result.status === 'no-releases') {
+        pushToast('info', 'No GitHub Releases published yet');
+      } else {
+        pushToast('warning', 'Update check failed', result.error || 'Could not reach update feed.');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
+    try {
+      await installAppUpdate((progress) => setUpdateProgress(progress));
+      pushToast('success', 'Update installed', 'Relaunching ServerHub…');
+    } catch (err) {
+      setUpdateProgress(null);
+      pushToast('error', 'Update installation failed', err instanceof Error ? err.message : 'Unable to apply update.');
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const handlePingBridge = async () => {
     setPingingBridge(true);
@@ -2066,7 +2115,7 @@ export function SettingsPage() {
             <div className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-border-subtle">
                 <div>
-                  <h2 className="section-title">About TUI</h2>
+                  <h2 className="section-title">About ServerHub</h2>
                   <p className="text-[13px] text-secondary mt-1">
                     Local-first universal server manager, MCP gateway, and host diagnostics workspace.
                   </p>
@@ -2079,7 +2128,7 @@ export function SettingsPage() {
               <div className="rounded-lg border border-border-subtle divide-y divide-border-subtle text-[13px]">
                 <div className="px-4 py-3 flex justify-between">
                   <span className="text-secondary">Application</span>
-                  <span className="font-medium text-primary">TUI Desktop</span>
+                  <span className="font-medium text-primary">ServerHub Desktop</span>
                 </div>
                 <div className="px-4 py-3 flex justify-between">
                   <span className="text-secondary">Release</span>
@@ -2099,6 +2148,119 @@ export function SettingsPage() {
                   <span className="text-secondary">Typography</span>
                   <span className="font-mono text-primary">System SF Pro / Geist + JetBrains Mono</span>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-border-subtle bg-elevated/35 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[14px] font-medium text-primary">Software Updates</div>
+                    <div className="text-[12px] text-secondary mt-0.5">
+                      {updaterConfigured
+                        ? 'Signed Tauri v2 updater connected to notrealsuryansh/Server-Hub.'
+                        : 'Checks GitHub Releases (notrealsuryansh/Server-Hub). Signed in-app updates activate once CI signing keys are configured.'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={updateStatus?.releaseUrl || GITHUB_RELEASES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border-subtle text-[12px] font-medium text-secondary hover:text-primary hover:bg-hover transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Releases
+                    </a>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      loading={checkingUpdate}
+                      disabled={installingUpdate}
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={handleCheckForUpdates}
+                    >
+                      Check for Updates
+                    </Button>
+                  </div>
+                </div>
+
+                {updateStatus && (
+                  <div className="rounded-md border border-border-subtle bg-panel/60 px-3.5 py-3 space-y-2.5 text-[12px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-medium">
+                        {updateStatus.status === 'up-to-date' && (
+                          <span className="text-success inline-flex items-center gap-1.5">
+                            <Check className="w-3.5 h-3.5" />
+                            Up to date ({updateStatus.currentVersion})
+                          </span>
+                        )}
+                        {updateStatus.status === 'available' && (
+                          <span className="text-accent">
+                            Update available: v{updateStatus.latestVersion} (current: {updateStatus.currentVersion})
+                          </span>
+                        )}
+                        {updateStatus.status === 'no-releases' && (
+                          <span className="text-secondary">No public GitHub releases published yet.</span>
+                        )}
+                        {updateStatus.status === 'error' && (
+                          <span className="text-error inline-flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            {updateStatus.error || 'Failed to check for updates.'}
+                          </span>
+                        )}
+                      </div>
+                      {updateStatus.publishedAt && (
+                        <span className="text-muted font-mono tabular-nums">
+                          {new Date(updateStatus.publishedAt).toLocaleDateString()}
+                        </span>
+                      )}
+                    </div>
+
+                    {updateStatus.notes && updateStatus.status === 'available' && (
+                      <div className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded border border-border-subtle bg-canvas/40 p-2.5 font-mono text-[11px] text-secondary">
+                        {updateStatus.notes}
+                      </div>
+                    )}
+
+                    {updateStatus.status === 'available' && updateStatus.canInstallInApp && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        {updateProgress ? (
+                          <div className="flex-1 min-w-[180px] space-y-1">
+                            <div className="flex justify-between text-[11px] text-secondary font-mono tabular-nums">
+                              <span className="capitalize">{updateProgress.phase}…</span>
+                              <span>
+                                {updateProgress.percent !== null
+                                  ? `${updateProgress.percent}%`
+                                  : formatBytes(updateProgress.downloaded)}
+                              </span>
+                            </div>
+                            {updateProgress.percent !== null ? (
+                              <progress
+                                value={updateProgress.percent}
+                                max={100}
+                                className="block h-1.5 w-full overflow-hidden rounded-full bg-border-subtle [&::-webkit-progress-bar]:bg-border-subtle [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
+                              />
+                            ) : (
+                              <div className="h-1.5 w-full rounded-full bg-border-subtle overflow-hidden">
+                                <div className="h-full w-1/3 bg-accent animate-pulse" />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted">Verified signature ready for installation and restart.</span>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          loading={installingUpdate}
+                          icon={<Download className="w-3.5 h-3.5" />}
+                          onClick={handleInstallUpdate}
+                        >
+                          Download &amp; Install
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2.5">

@@ -302,3 +302,260 @@ export async function syncNativeLiquidGlass({
 export function getBridgeDiagnostics(): BridgeDiagnosticEntry[] {
   return [...diagnosticLog];
 }
+
+export const GITHUB_REPO_SLUG = 'notrealsuryansh/Server-Hub';
+export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO_SLUG}/releases/latest`;
+export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
+
+export interface AppUpdateStatus {
+  mode: 'tauri-signed' | 'github-release';
+  status: 'up-to-date' | 'available' | 'no-releases' | 'error';
+  currentVersion: string;
+  latestVersion: string | null;
+  notes: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  canInstallInApp: boolean;
+  error?: string;
+  checkedAt: string;
+}
+
+export interface AppUpdateProgress {
+  phase: 'downloading' | 'installing' | 'relaunching';
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+}
+
+type NativeUpdateHandle = {
+  currentVersion: string;
+  version: string;
+  date?: string;
+  body?: string;
+  downloadAndInstall: (
+    onEvent?: (event: { event: 'Started' | 'Progress' | 'Finished'; data?: { contentLength?: number; chunkLength?: number } }) => void
+  ) => Promise<void>;
+  close: () => Promise<void>;
+};
+
+let pendingNativeUpdate: NativeUpdateHandle | null = null;
+
+function stripVersionPrefix(raw: string): string {
+  return raw.trim().replace(/^v/i, '');
+}
+
+function parseSemverParts(raw: string): { core: number[]; pre: string[] } {
+  const clean = stripVersionPrefix(raw).split('+')[0];
+  const [corePart, prePart] = clean.split('-', 2);
+  const core = corePart.split('.').map((n) => {
+    const parsed = Number.parseInt(n, 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+  while (core.length < 3) core.push(0);
+  const pre = prePart ? prePart.split('.').filter(Boolean) : [];
+  return { core, pre };
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  const maxCore = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < maxCore; i += 1) {
+    const diff = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const maxPre = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < maxPre; i += 1) {
+    const ai = pa.pre[i];
+    const bi = pb.pre[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const diff = Number(ai) - Number(bi);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else if (ai !== bi) {
+      return ai > bi ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+function safeGithubUrl(candidate: unknown): string {
+  if (typeof candidate === 'string' && candidate.startsWith('https://github.com/')) {
+    return candidate;
+  }
+  return GITHUB_RELEASES_URL;
+}
+
+async function clearPendingNativeUpdate() {
+  if (!pendingNativeUpdate) return;
+  const prev = pendingNativeUpdate;
+  pendingNativeUpdate = null;
+  try {
+    await prev.close();
+  } catch {
+    // Ignore already-closed update resource.
+  }
+}
+
+export async function isAppUpdaterConfigured(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const res = await invokeTauriCommand<boolean>('is_updater_configured', {}, () => false);
+  return Boolean(res.ok && res.data);
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
+  const checkedAt = new Date().toISOString();
+  const currentVersion = stripVersionPrefix(__APP_VERSION__) || '0.0.0';
+
+  if (isTauriRuntime()) {
+    const configured = await isAppUpdaterConfigured();
+    if (configured) {
+      try {
+        const { check } = await import('@tauri-apps/plugin-updater');
+        await clearPendingNativeUpdate();
+        const update = await check({ timeout: 15000 });
+        if (update) {
+          pendingNativeUpdate = update as NativeUpdateHandle;
+          return {
+            mode: 'tauri-signed',
+            status: 'available',
+            currentVersion: stripVersionPrefix(update.currentVersion) || currentVersion,
+            latestVersion: stripVersionPrefix(update.version),
+            notes: update.body || '',
+            publishedAt: update.date || null,
+            releaseUrl: GITHUB_RELEASES_URL,
+            canInstallInApp: true,
+            checkedAt,
+          };
+        }
+        return {
+          mode: 'tauri-signed',
+          status: 'up-to-date',
+          currentVersion,
+          latestVersion: currentVersion,
+          notes: '',
+          publishedAt: null,
+          releaseUrl: GITHUB_RELEASES_URL,
+          canInstallInApp: true,
+          checkedAt,
+        };
+      } catch (err) {
+        return {
+          mode: 'tauri-signed',
+          status: 'error',
+          currentVersion,
+          latestVersion: null,
+          notes: '',
+          publishedAt: null,
+          releaseUrl: GITHUB_RELEASES_URL,
+          canInstallInApp: false,
+          error: err instanceof Error ? err.message : 'Unable to check signed updater feed',
+          checkedAt,
+        };
+      }
+    }
+  }
+
+  try {
+    const res = await fetch(GITHUB_LATEST_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) {
+      return {
+        mode: 'github-release',
+        status: 'no-releases',
+        currentVersion,
+        latestVersion: null,
+        notes: '',
+        publishedAt: null,
+        releaseUrl: GITHUB_RELEASES_URL,
+        canInstallInApp: false,
+        checkedAt,
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub Releases responded with HTTP ${res.status}`);
+    }
+    const release = (await res.json()) as {
+      tag_name?: string;
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+    };
+    const latestVersion = release.tag_name ? stripVersionPrefix(release.tag_name) : null;
+    if (!latestVersion) {
+      return {
+        mode: 'github-release',
+        status: 'no-releases',
+        currentVersion,
+        latestVersion: null,
+        notes: '',
+        publishedAt: null,
+        releaseUrl: GITHUB_RELEASES_URL,
+        canInstallInApp: false,
+        checkedAt,
+      };
+    }
+    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+    return {
+      mode: 'github-release',
+      status: hasUpdate ? 'available' : 'up-to-date',
+      currentVersion,
+      latestVersion,
+      notes: typeof release.body === 'string' ? release.body : '',
+      publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+      releaseUrl: safeGithubUrl(release.html_url),
+      canInstallInApp: false,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      mode: 'github-release',
+      status: 'error',
+      currentVersion,
+      latestVersion: null,
+      notes: '',
+      publishedAt: null,
+      releaseUrl: GITHUB_RELEASES_URL,
+      canInstallInApp: false,
+      error: err instanceof Error ? err.message : 'Network error checking GitHub Releases',
+      checkedAt,
+    };
+  }
+}
+
+export async function installAppUpdate(onProgress?: (progress: AppUpdateProgress) => void): Promise<void> {
+  if (!pendingNativeUpdate) {
+    throw new Error('No verified desktop update is ready to install. Run Check for Updates first.');
+  }
+  const update = pendingNativeUpdate;
+  let downloaded = 0;
+  let total: number | null = null;
+
+  await update.downloadAndInstall((event) => {
+    if (event.event === 'Started') {
+      total = typeof event.data?.contentLength === 'number' ? event.data.contentLength : null;
+      onProgress?.({ phase: 'downloading', downloaded: 0, total, percent: total ? 0 : null });
+    } else if (event.event === 'Progress') {
+      downloaded += event.data?.chunkLength ?? 0;
+      const percent = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null;
+      onProgress?.({ phase: 'downloading', downloaded, total, percent });
+    } else if (event.event === 'Finished') {
+      onProgress?.({ phase: 'installing', downloaded, total, percent: 100 });
+    }
+  });
+
+  pendingNativeUpdate = null;
+  onProgress?.({ phase: 'relaunching', downloaded, total, percent: 100 });
+
+  const { relaunch } = await import('@tauri-apps/plugin-process');
+  await relaunch();
+}

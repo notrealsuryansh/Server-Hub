@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   Box,
   Copy,
+  Database,
   Download,
   Edit3,
   ExternalLink,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   GitCommitHorizontal,
   HeartPulse,
+  Layers,
   LayoutGrid,
   List,
   MoreHorizontal,
@@ -20,6 +23,7 @@ import {
   RotateCcw,
   RotateCw,
   Server,
+  Sparkles,
   Square,
   Terminal as TerminalIcon,
   Trash2,
@@ -33,10 +37,12 @@ import type {
   ManagedServer,
   ServerRepoLink,
 } from '../shared/types';
+import { buildPartitionEnvVars } from '../shared/partitions';
 import { api } from '../lib/api';
 import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { DockerPanel } from '../components/servers/DockerPanel';
+import { PartitionsOverviewPanel } from '../components/servers/PartitionsOverviewPanel';
 import { ServerFormDialog } from '../components/modals/ServerModals';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { ContextMenu, ResizableSplit } from '../components/ui/DialogAndMenu';
@@ -72,6 +78,7 @@ export function ServersPage() {
     checkServerHealth,
     updateServer,
     deleteServer,
+    refreshAll,
   } = useServerHub();
   const { pushToast } = useToast();
 
@@ -79,11 +86,12 @@ export function ServersPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'stopped' | 'issue'>('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [runtimeFilter, setRuntimeFilter] = useState('all');
-  const [pageSection, setPageSection] = useState<'processes' | 'docker'>('processes');
+  const [pageSection, setPageSection] = useState<'processes' | 'partitions' | 'docker'>('processes');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'overview' | 'env' | 'logs' | 'repo'>('overview');
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'partitions' | 'repo' | 'env' | 'logs'>('overview');
   const [editingServer, setEditingServer] = useState<ManagedServer | null>(null);
+  const [partitionBusy, setPartitionBusy] = useState(false);
   const [logCommitFilter, setLogCommitFilter] = useState<string>('all');
   const [repoLoading, setRepoLoading] = useState(false);
   const [repoBusy, setRepoBusy] = useState(false);
@@ -165,9 +173,77 @@ export function ServersPage() {
     [envVars, selectedServer]
   );
 
+  const selectedPartitionEnvPreview = useMemo(
+    () => (selectedServer ? Object.entries(buildPartitionEnvVars(selectedServer, { maskSecrets: true })) : []),
+    [selectedServer]
+  );
+
   const copyText = (text: string, label: string) => {
     navigator.clipboard?.writeText(text);
     pushToast('info', `${label} copied`);
+  };
+
+  const handleAutoIsolateSelected = async () => {
+    if (!selectedServer) return;
+    setPartitionBusy(true);
+    try {
+      await api.autoPartitionServer(selectedServer.id, {
+        redis: true,
+        database: true,
+        databaseEngine: selectedServer.partitions?.database?.engine || 'sqlite',
+        qdrant: true,
+      });
+      await refreshAll();
+      pushToast('success', `Isolated partitions for ${selectedServer.name}`);
+    } catch (err) {
+      pushToast('error', 'Failed to isolate partitions', err instanceof Error ? err.message : undefined);
+    } finally {
+      setPartitionBusy(false);
+    }
+  };
+
+  const handleProvisionSelected = async (createCompanions: boolean) => {
+    if (!selectedServer) return;
+    setPartitionBusy(true);
+    try {
+      const res = await api.provisionServerPartitions(selectedServer.id, createCompanions);
+      await refreshAll();
+      pushToast(
+        'success',
+        `Provisioned ${selectedServer.name}`,
+        createCompanions && res.createdCompanions.length > 0
+          ? `Created ${res.createdCompanions.length} companion service(s) + ${res.createdDirs.length} dir(s).`
+          : `Created ${res.createdDirs.length} isolated partition dir(s).`
+      );
+    } catch (err) {
+      pushToast('error', 'Failed to provision partitions', err instanceof Error ? err.message : undefined);
+    } finally {
+      setPartitionBusy(false);
+    }
+  };
+
+  const renderPartitionBadges = (s: ManagedServer) => {
+    const p = s.partitions;
+    if (!p?.redis?.enabled && !p?.database?.enabled && !p?.qdrant?.enabled) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1 mt-1">
+        {p.redis?.enabled && (
+          <span className="px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/25 font-mono text-[10px] text-rose-300">
+            Redis db{p.redis.dbIndex}
+          </span>
+        )}
+        {p.database?.enabled && (
+          <span className="px-1.5 py-0.2 rounded bg-blue-500/10 border border-blue-500/25 font-mono text-[10px] text-blue-300">
+            {p.database.engine}
+          </span>
+        )}
+        {p.qdrant?.enabled && (
+          <span className="px-1.5 py-0.2 rounded bg-pink-500/10 border border-pink-500/25 font-mono text-[10px] text-pink-300">
+            Qdrant
+          </span>
+        )}
+      </div>
+    );
   };
 
   const handleToggleRestartOnPull = async (enabled: boolean) => {
@@ -247,6 +323,7 @@ export function ServersPage() {
           <div className="min-w-0">
             <div className="font-medium text-primary truncate">{s.name}</div>
             <div className="text-[11px] font-mono text-muted truncate max-w-[260px]">{s.cwd}</div>
+            {renderPartitionBadges(s)}
           </div>
         </div>
       ),
@@ -540,6 +617,7 @@ export function ServersPage() {
                 </div>
 
                 <div className="mt-3 text-[12px] font-mono text-muted truncate">{s.command}</div>
+                {renderPartitionBadges(s)}
               </button>
 
               <div className="mt-4 pt-3 border-t border-border-subtle flex items-center justify-between text-[12px]">
@@ -600,6 +678,7 @@ export function ServersPage() {
           onChange={(id) => setInspectorTab(id as typeof inspectorTab)}
           tabs={[
             { id: 'overview', label: 'Overview' },
+            { id: 'partitions', label: 'Partitions' },
             { id: 'repo', label: 'Repository' },
             { id: 'env', label: 'Env', count: selectedEnvs.length },
             { id: 'logs', label: 'Logs', count: selectedLogs.length },
@@ -748,6 +827,137 @@ export function ServersPage() {
             </div>
           </>
         )}
+
+        {inspectorTab === 'partitions' && (() => {
+          const p = selectedServer.partitions || {};
+          const hasAny = Boolean(p.redis?.enabled || p.database?.enabled || p.qdrant?.enabled || p.dataDir);
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="primary"
+                  loading={partitionBusy}
+                  icon={<Sparkles className="w-3 h-3" />}
+                  onClick={() => void handleAutoIsolateSelected()}
+                >
+                  Auto-Isolate
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  loading={partitionBusy}
+                  icon={<FolderPlus className="w-3 h-3" />}
+                  onClick={() => void handleProvisionSelected(false)}
+                >
+                  Init Dirs
+                </Button>
+                {(p.redis?.enabled || p.qdrant?.enabled || p.database?.engine === 'mongodb') && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    loading={partitionBusy}
+                    onClick={() => void handleProvisionSelected(true)}
+                  >
+                    + Companions
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<Edit3 className="w-3 h-3" />}
+                  onClick={() => setEditingServer(selectedServer)}
+                >
+                  Edit
+                </Button>
+              </div>
+
+              {!hasAny ? (
+                <div className="rounded-lg border border-dashed border-border-subtle p-5 text-center space-y-2">
+                  <Layers className="w-5 h-5 text-muted mx-auto" />
+                  <div className="text-[13px] font-medium text-primary">No isolated partitions</div>
+                  <p className="text-[12px] text-secondary">
+                    Auto-isolate to give this server its own Redis DB/prefix, Database schema/file, Qdrant collection prefix, and data folder.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 text-[12px]">
+                  {p.dataDir && (
+                    <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5">
+                      <div className="text-[11px] text-muted">Data Directory</div>
+                      <div className="font-mono text-primary break-all mt-0.5">{p.dataDir}</div>
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium text-primary">
+                      <Layers className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Redis</span>
+                    </div>
+                    {p.redis?.enabled ? (
+                      <div className="font-mono text-[11px] text-secondary break-all space-y-0.5">
+                        <div>{p.redis.host}:{p.redis.port} / db{p.redis.dbIndex}</div>
+                        <div className="text-muted">Prefix: {p.redis.keyPrefix}</div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-muted">Disabled</div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium text-primary">
+                      <Database className="w-3.5 h-3.5 text-blue-400" />
+                      <span>Database</span>
+                    </div>
+                    {p.database?.enabled ? (
+                      <div className="font-mono text-[11px] text-secondary break-all space-y-0.5">
+                        <div>{p.database.engine} · {p.database.databaseName}</div>
+                        <div className="text-muted">
+                          {p.database.engine === 'sqlite'
+                            ? p.database.filePath
+                            : `${p.database.host}:${p.database.port} (schema: ${p.database.schema})`}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-muted">Disabled</div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium text-primary">
+                      <Layers className="w-3.5 h-3.5 text-pink-400" />
+                      <span>Qdrant Vector DB</span>
+                    </div>
+                    {p.qdrant?.enabled ? (
+                      <div className="font-mono text-[11px] text-secondary break-all space-y-0.5">
+                        <div>{p.qdrant.host}:{p.qdrant.port} (gRPC {p.qdrant.grpcPort})</div>
+                        <div className="text-muted">Prefix: {p.qdrant.collectionPrefix}*</div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-muted">Disabled</div>
+                    )}
+                  </div>
+
+                  {selectedPartitionEnvPreview.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11px] font-medium text-secondary">
+                        Injected Partition Env Vars ({selectedPartitionEnvPreview.length})
+                      </div>
+                      <div className="rounded-lg border border-border-subtle bg-app p-2.5 font-mono text-[11px] max-h-48 overflow-y-auto space-y-1">
+                        {selectedPartitionEnvPreview.map(([k, v]) => (
+                          <div key={k} className="flex gap-1.5">
+                            <span className="text-accent shrink-0">{k}=</span>
+                            <span className="text-secondary break-all">{v}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {inspectorTab === 'env' && (
           <div className="space-y-3">
@@ -1059,13 +1269,21 @@ export function ServersPage() {
       <Tabs
         variant="segmented"
         activeId={pageSection}
-        onChange={(id) => setPageSection(id as 'processes' | 'docker')}
+        onChange={(id) => setPageSection(id as 'processes' | 'partitions' | 'docker')}
         tabs={[
           {
             id: 'processes',
             label: 'Managed Processes',
             icon: <Server className="w-3.5 h-3.5" />,
             count: servers.length,
+          },
+          {
+            id: 'partitions',
+            label: 'Partitions',
+            icon: <Layers className="w-3.5 h-3.5" />,
+            count: servers.filter(
+              (s) => s.partitions?.redis?.enabled || s.partitions?.database?.enabled || s.partitions?.qdrant?.enabled
+            ).length,
           },
           {
             id: 'docker',
@@ -1077,6 +1295,8 @@ export function ServersPage() {
 
       {pageSection === 'docker' ? (
         <DockerPanel />
+      ) : pageSection === 'partitions' ? (
+        <PartitionsOverviewPanel />
       ) : selectedServer ? (
         <ResizableSplit left={mainContent} right={inspector} initialRightWidth={375} />
       ) : (

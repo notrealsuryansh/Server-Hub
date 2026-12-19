@@ -100,7 +100,15 @@ export async function executeApiRequest(
   const rawUrl = interpolateString((draft.url || '').trim(), envMap);
   if (!rawUrl) throw new Error('Request URL is required.');
   const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
-  const urlObj = assertSafeOutboundUrl(normalizedUrl);
+  let urlObj: URL;
+  try {
+    urlObj = assertSafeOutboundUrl(normalizedUrl);
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : `Invalid URL: ${rawUrl}`);
+  }
+  if (!urlObj.hostname || (!urlObj.hostname.includes('.') && urlObj.hostname !== 'localhost' && !/^\d{1,3}(\.\d{1,3}){3}$/.test(urlObj.hostname) && !urlObj.hostname.startsWith('['))) {
+    throw new Error(`Invalid host in URL: ${rawUrl}`);
+  }
 
   for (const row of draft.params || []) {
     if (!row.enabled || !row.key.trim()) continue;

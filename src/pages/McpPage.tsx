@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Blocks,
   CheckCircle2,
   Copy,
@@ -14,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { McpConfig, McpLogEntry, McpPermissions, McpToolSummary } from '../shared/types';
 import { api } from '../lib/api';
-import { getApiOrigin } from '../lib/apiBase';
+import { apiUrl, getApiOrigin } from '../lib/apiBase';
 import { formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { DataTable, type Column } from '../components/ui/DataTable';
@@ -47,6 +49,16 @@ const DEFAULT_ARGS_BY_TOOL: Record<string, string> = {
   list_remotes: '{}',
   list_env_vars: '{}',
   get_settings: '{}',
+  run_server_doctor: '{}',
+  list_incidents: '{\n  "limit": 20\n}',
+  git_status: '{\n  "repoPath": "."\n}',
+  discover_workspace_configs: '{\n  "path": "."\n}',
+  batch_configure_servers: '{\n  "servers": [],\n  "autoAssignPorts": true,\n  "isolatePartitions": true\n}',
+  list_webhooks: '{}',
+  detect_runtimes: '{}',
+  list_partitions: '{}',
+  configure_server_partitions: '{\n  "serverId": "",\n  "redis": true,\n  "database": true,\n  "databaseEngine": "sqlite",\n  "qdrant": true\n}',
+  diagnose_mcp: '{}',
 };
 
 export function McpPage() {
@@ -70,6 +82,13 @@ export function McpPage() {
   const [runningTool, setRunningTool] = useState(false);
   const [toolOutput, setToolOutput] = useState<string>('');
   const [toolError, setToolError] = useState<string>('');
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagResult, setDiagResult] = useState<{
+    ok: boolean;
+    durationMs: number;
+    sseSessions: number;
+    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  } | null>(null);
 
   const loadInfo = useCallback(async () => {
     try {
@@ -89,6 +108,26 @@ export function McpPage() {
   useEffect(() => {
     loadInfo();
   }, [loadInfo]);
+
+  useEffect(() => {
+    const es = new EventSource(apiUrl('/api/stream'));
+    const onMcpLog = (ev: Event) => {
+      try {
+        const entry = JSON.parse((ev as MessageEvent).data) as McpLogEntry;
+        setLogs((prev) => {
+          if (prev.some((l) => l.id === entry.id)) return prev;
+          return [entry, ...prev].slice(0, 100);
+        });
+      } catch {
+        // ignore malformed SSE payload
+      }
+    };
+    es.addEventListener('mcp_log', onMcpLog);
+    return () => {
+      es.removeEventListener('mcp_log', onMcpLog);
+      es.close();
+    };
+  }, []);
 
   const origin = getApiOrigin();
   const httpEndpoint = `${origin}/api/mcp`;
@@ -121,6 +160,30 @@ export function McpPage() {
     setConfig(res.config);
     setRevealToken(true);
     pushToast('success', 'MCP Bearer token rotated');
+  };
+
+  const handleDiagnose = async () => {
+    setDiagnosing(true);
+    try {
+      const res = await api.diagnoseMcp();
+      setDiagResult({
+        ok: res.ok,
+        durationMs: res.durationMs,
+        sseSessions: res.sseSessions,
+        checks: res.checks,
+      });
+      setLogs(res.logs);
+      const passed = res.checks.filter((c) => c.ok).length;
+      pushToast(
+        res.ok ? 'success' : 'warning',
+        res.ok ? 'MCP diagnostics passed' : 'MCP diagnostics found issues',
+        `${passed}/${res.checks.length} checks passed in ${res.durationMs} ms`
+      );
+    } catch (err) {
+      pushToast('error', 'MCP diagnose failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDiagnosing(false);
+    }
   };
 
   const selectedTool = useMemo(
@@ -308,6 +371,15 @@ export function McpPage() {
           </div>
           <Button
             size="sm"
+            variant="primary"
+            loading={diagnosing}
+            icon={<Activity className="w-3.5 h-3.5" />}
+            onClick={handleDiagnose}
+          >
+            Run Full Diagnose
+          </Button>
+          <Button
+            size="sm"
             variant="outline"
             icon={<Copy className="w-3.5 h-3.5" />}
             onClick={() => copyValue(httpEndpoint, 'MCP Endpoint URL')}
@@ -369,6 +441,57 @@ export function McpPage() {
               {logs.length}
             </div>
             <div className="text-[12px] text-muted mt-1">Logged MCP JSON-RPC calls</div>
+          </div>
+        </div>
+      )}
+
+      {diagResult && (
+        <div
+          className={`rounded-xl border p-4 space-y-3 ${
+            diagResult.ok
+              ? 'border-success/35 bg-success/5'
+              : 'border-warning/40 bg-warning/5'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {diagResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+              )}
+              <span className="text-[13px] font-semibold text-primary">
+                {diagResult.ok ? 'All MCP Health Checks Passed' : 'MCP Diagnostic Issues Detected'}
+              </span>
+              <span className="text-[11px] font-mono text-muted">
+                {diagResult.checks.filter((c) => c.ok).length}/{diagResult.checks.length} passed · {diagResult.durationMs} ms · {diagResult.sseSessions} SSE active
+              </span>
+            </div>
+            <Button size="xs" variant="ghost" onClick={() => setDiagResult(null)}>
+              Dismiss
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {diagResult.checks.map((c) => (
+              <div
+                key={c.id}
+                className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[12px] ${
+                  c.ok
+                    ? 'border-border-subtle bg-surface/70'
+                    : 'border-warning/40 bg-warning/10'
+                }`}
+              >
+                {c.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="font-medium text-primary">{c.label}</div>
+                  <div className="text-[11px] font-mono text-secondary break-words">{c.detail}</div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -539,7 +662,7 @@ export function McpPage() {
             <SearchField
               value={toolSearch}
               onChange={setToolSearch}
-              placeholder="Filter 30 MCP tools..."
+              placeholder={`Filter ${tools.length} MCP tools...`}
               ariaLabel="Filter MCP tools"
             />
             <div className="space-y-1.5 max-h-[520px] overflow-y-auto pr-1">

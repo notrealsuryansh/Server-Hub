@@ -16,6 +16,7 @@ import { dispatchAlertNotification } from './alertNotifier';
 import { resolveSafeWorkspacePath } from './fileService';
 import { getRepoHeadQuick } from './gitService';
 import type { LocalStore } from './store';
+import { buildPartitionEnvVars, getRequiredPartitionDirs } from '../src/shared/partitions';
 
 export function orderServersByDependencies(
   members: ManagedServer[],
@@ -394,11 +395,45 @@ export class ProcessManager {
     const globalEnvs = this.store.listEnvVars('global');
     const serverEnvs = this.store.listEnvVars(id);
     const mergedEnv: Record<string, string | undefined> = { ...process.env };
+    // Never leak ServerHub's own listening port into isolated child processes
+    delete mergedEnv.SERVERHUB_PORT;
+    delete mergedEnv.PORT;
+
     for (const ev of globalEnvs) mergedEnv[ev.key] = ev.value;
-    for (const ev of serverEnvs) mergedEnv[ev.key] = ev.value;
-    if (cfg.port) {
-      mergedEnv.PORT = mergedEnv.PORT || String(cfg.port);
+
+    // Auto-provision isolated partition directories safely inside workspace
+    const partitionDirs = getRequiredPartitionDirs(cfg);
+    for (const relDir of partitionDirs) {
+      try {
+        const absDir = resolveSafeWorkspacePath(relDir);
+        if (!fs.existsSync(absDir)) {
+          fs.mkdirSync(absDir, { recursive: true });
+        }
+      } catch (err) {
+        this.appendLog(
+          id,
+          cfg.name,
+          cfg.runtime,
+          'WARN',
+          `Skipped invalid partition directory "${relDir}": ${err instanceof Error ? err.message : 'path rejected'}`,
+          'system'
+        );
+      }
     }
+
+    // Inject per-server isolated Redis / Database / Qdrant / custom partition env vars
+    const partitionEnv = buildPartitionEnvVars(cfg);
+    for (const [k, v] of Object.entries(partitionEnv)) {
+      mergedEnv[k] = v;
+    }
+
+    // Server-specific port takes precedence over global PORT so servers never collide
+    if (cfg.port) {
+      mergedEnv.PORT = String(cfg.port);
+    }
+
+    // Explicit per-server env vars have highest precedence
+    for (const ev of serverEnvs) mergedEnv[ev.key] = ev.value;
 
     try {
       const child = spawn(bin, args, {
@@ -423,29 +458,51 @@ export class ProcessManager {
       };
       this.runtimes.set(id, state);
 
-      void getRepoHeadQuick(cfg.cwd).then((head) => {
-        if (head.isRepo) {
-          state.commitHash = head.shortHash;
-          state.branch = head.branch;
-        }
-      });
+      void getRepoHeadQuick(cfg.cwd)
+        .then((head) => {
+          if (head.isRepo) {
+            state.commitHash = head.shortHash;
+            state.branch = head.branch;
+          }
+        })
+        .catch(() => {
+          // Non-fatal metadata enrichment; ignore git lookup errors
+        });
 
       this.appendLog(id, cfg.name, cfg.runtime, 'INFO', `Started process (PID ${child.pid ?? 'unknown'}): ${cfg.command}`, 'system');
       this.recordActivity('start', `${cfg.name} started`, `PID ${child.pid ?? '—'} · ${cfg.command}`);
       this.notifyState();
 
+      let stdoutRemainder = '';
+      let stderrRemainder = '';
       const handleChunk = (chunk: Buffer, isStderr: boolean) => {
-        const lines = chunk.toString('utf8').split(/\r?\n/);
-        for (const line of lines) {
+        const prev = isStderr ? stderrRemainder : stdoutRemainder;
+        const combined = prev + chunk.toString('utf8');
+        const parts = combined.split(/\r?\n/);
+        const tail = parts.pop() ?? '';
+        if (isStderr) stderrRemainder = tail;
+        else stdoutRemainder = tail;
+        for (const line of parts) {
           if (!line.trim()) continue;
           this.appendLog(id, cfg.name, cfg.runtime, inferLogLevel(line, isStderr), line, 'server');
         }
+      };
+      const flushRemainders = () => {
+        if (stdoutRemainder.trim()) {
+          this.appendLog(id, cfg.name, cfg.runtime, inferLogLevel(stdoutRemainder, false), stdoutRemainder, 'server');
+        }
+        if (stderrRemainder.trim()) {
+          this.appendLog(id, cfg.name, cfg.runtime, inferLogLevel(stderrRemainder, true), stderrRemainder, 'server');
+        }
+        stdoutRemainder = '';
+        stderrRemainder = '';
       };
 
       child.stdout?.on('data', (d: Buffer) => handleChunk(d, false));
       child.stderr?.on('data', (d: Buffer) => handleChunk(d, true));
 
       child.on('error', (err) => {
+        flushRemainders();
         state.status = 'error';
         state.pid = null;
         state.child = null;
@@ -469,6 +526,7 @@ export class ProcessManager {
       });
 
       child.on('exit', (code, signal) => {
+        flushRemainders();
         const wasStopping = state.stopping;
         state.pid = null;
         state.child = null;

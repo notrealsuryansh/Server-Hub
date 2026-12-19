@@ -5,6 +5,7 @@ import type {
   AlertItem,
   ApiRequestDraft,
   AppSettings,
+  DatabasePartitionEngine,
   DetectedRuntimeInfo,
   EnvVariable,
   HostMetricsSnapshot,
@@ -81,11 +82,30 @@ interface ServerHubContextValue {
   refreshRuntimes: () => Promise<void>;
   refreshLogs: (serverId?: string) => Promise<void>;
   clearLogs: (serverId?: string) => Promise<void>;
-  saveServer: (server: Partial<ManagedServer>) => Promise<ManagedServer>;
+  saveServer: (
+    server: Partial<ManagedServer> & {
+      autoPort?: boolean;
+      autoPartition?: boolean;
+      partitionServices?: {
+        redis?: boolean;
+        database?: boolean;
+        databaseEngine?: DatabasePartitionEngine;
+        qdrant?: boolean;
+      };
+    }
+  ) => Promise<ManagedServer>;
   batchConfigureServers: (payload: {
     servers: Array<Partial<ManagedServer>>;
     groupId?: string | null;
     groupName?: string;
+    autoAssignPorts?: boolean;
+    isolatePartitions?: boolean;
+    partitionServices?: {
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+    };
   }) => Promise<{ createdCount: number; group: ServerGroup | null }>;
   updateServer: (id: string, patch: Partial<ManagedServer>) => Promise<void>;
   deleteServer: (id: string) => Promise<void>;
@@ -101,7 +121,13 @@ interface ServerHubContextValue {
   }>;
   saveGroup: (group: Partial<ServerGroup>) => Promise<void>;
   deleteGroup: (id: string) => Promise<void>;
-  groupAction: (id: string, action: 'start' | 'stop' | 'restart') => Promise<void>;
+  groupAction: (
+    id: string,
+    action: 'start' | 'stop' | 'restart'
+  ) => Promise<{
+    ok: boolean;
+    results?: Array<{ serverId: string; name: string; ok: boolean; error?: string }>;
+  }>;
   saveRemote: (remote: Partial<RemoteServer>) => Promise<void>;
   probeRemote: (id: string) => Promise<void>;
   deleteRemote: (id: string) => Promise<void>;
@@ -441,6 +467,15 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       }
     });
 
+    es.addEventListener('groups', (ev) => {
+      try {
+        const list = JSON.parse((ev as MessageEvent).data) as ServerGroup[];
+        startTransition(() => setGroups(list));
+      } catch {
+        // ignore
+      }
+    });
+
     es.addEventListener('log', (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as LogEntry;
@@ -617,9 +652,21 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveServer = useCallback(
-    async (server: Partial<ManagedServer>) => {
+    async (
+      server: Partial<ManagedServer> & {
+        autoPort?: boolean;
+        autoPartition?: boolean;
+        partitionServices?: {
+          redis?: boolean;
+          database?: boolean;
+          databaseEngine?: DatabasePartitionEngine;
+          qdrant?: boolean;
+        };
+      }
+    ) => {
       const res = await api.saveServer(server);
       setServers(res.servers);
+      if (res.groups) setGroups(res.groups);
       const alertsRes = await api.listAlerts();
       setActivities(alertsRes.activities);
       return res.server;
@@ -632,6 +679,14 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       servers: Array<Partial<ManagedServer>>;
       groupId?: string | null;
       groupName?: string;
+      autoAssignPorts?: boolean;
+      isolatePartitions?: boolean;
+      partitionServices?: {
+        redis?: boolean;
+        database?: boolean;
+        databaseEngine?: DatabasePartitionEngine;
+        qdrant?: boolean;
+      };
     }) => {
       const res = await api.batchSaveServers(payload);
       setServers(res.servers);
@@ -646,6 +701,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const updateServer = useCallback(async (id: string, patch: Partial<ManagedServer>) => {
     const res = await api.updateServer(id, patch);
     setServers(res.servers);
+    if (res.groups) setGroups(res.groups);
   }, []);
 
   const deleteServer = useCallback(
@@ -724,18 +780,24 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const saveGroup = useCallback(async (group: Partial<ServerGroup>) => {
     const res = await api.saveGroup(group);
     setGroups(res.groups);
+    if (res.servers) setServers(res.servers);
   }, []);
 
   const deleteGroup = useCallback(async (id: string) => {
     const res = await api.deleteGroup(id);
     setGroups(res.groups);
-    const sRes = await api.listServers();
-    setServers(sRes.servers);
+    if (res.servers) {
+      setServers(res.servers);
+    } else {
+      const sRes = await api.listServers();
+      setServers(sRes.servers);
+    }
   }, []);
 
   const groupAction = useCallback(async (id: string, action: 'start' | 'stop' | 'restart') => {
     const res = await api.groupAction(id, action);
     setServers(res.servers);
+    return { ok: res.ok, results: res.results };
   }, []);
 
   const saveRemote = useCallback(async (remote: Partial<RemoteServer>) => {

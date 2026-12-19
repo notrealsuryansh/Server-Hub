@@ -6,6 +6,7 @@ import type {
   ApiRequestDraft,
   ApiResponseData,
   AppSettings,
+  DatabasePartitionEngine,
   DetectedRuntimeInfo,
   DockerOverview,
   DoctorFixAction,
@@ -28,10 +29,12 @@ import type {
   McpConfig,
   McpLogEntry,
   McpToolSummary,
+  PartitionCollision,
   PortInfo,
   ProcessInfo,
   RemoteServer,
   ServerGroup,
+  ServerPartitionsConfig,
   ServerRepoLink,
   StorageStats,
   TelegramParseMode,
@@ -68,8 +71,19 @@ export const api = {
     }>(`/api/metrics/history?minutes=${minutes}`),
 
   listServers: () => request<{ servers: ManagedServer[] }>('/api/servers'),
-  saveServer: (server: Partial<ManagedServer>) =>
-    request<{ server: ManagedServer; servers: ManagedServer[] }>('/api/servers', {
+  saveServer: (
+    server: Partial<ManagedServer> & {
+      autoPort?: boolean;
+      autoPartition?: boolean;
+      partitionServices?: {
+        redis?: boolean;
+        database?: boolean;
+        databaseEngine?: DatabasePartitionEngine;
+        qdrant?: boolean;
+      };
+    }
+  ) =>
+    request<{ server: ManagedServer; servers: ManagedServer[]; groups?: ServerGroup[] }>('/api/servers', {
       method: 'POST',
       body: JSON.stringify(server),
     }),
@@ -102,6 +116,14 @@ export const api = {
     groupId?: string | null;
     groupName?: string;
     groupDescription?: string;
+    autoAssignPorts?: boolean;
+    isolatePartitions?: boolean;
+    partitionServices?: {
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+    };
   }) =>
     request<{
       createdCount: number;
@@ -114,9 +136,73 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   updateServer: (id: string, patch: Partial<ManagedServer>) =>
-    request<{ server: ManagedServer; servers: ManagedServer[] }>(`/api/servers/${id}`, {
+    request<{ server: ManagedServer; servers: ManagedServer[]; groups?: ServerGroup[] }>(`/api/servers/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }),
+  listPartitions: () =>
+    request<{
+      partitions: Array<{
+        serverId: string;
+        serverName: string;
+        runtime: ManagedServer['runtime'];
+        status: ManagedServer['status'];
+        port: number | null;
+        groupId: string | null;
+        partitions: ServerPartitionsConfig;
+        envPreview: Record<string, string>;
+        requiredDirs: string[];
+      }>;
+      collisions: PartitionCollision[];
+      nextFreePort: number;
+    }>('/api/partitions'),
+  autoPartitionServer: (
+    id: string,
+    payload: {
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+      dedicatedPorts?: boolean;
+    } = {}
+  ) =>
+    request<{
+      server: ManagedServer;
+      servers: ManagedServer[];
+      envPreview: Record<string, string>;
+      collisions: PartitionCollision[];
+    }>(`/api/servers/${id}/partitions/auto`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  provisionServerPartitions: (id: string, createCompanions = false) =>
+    request<{
+      ok: boolean;
+      createdDirs: string[];
+      createdCompanions: ManagedServer[];
+      servers: ManagedServer[];
+      groups: ServerGroup[];
+    }>(`/api/servers/${id}/partitions/provision`, {
+      method: 'POST',
+      body: JSON.stringify({ createCompanions }),
+    }),
+  autoIsolatePartitions: (
+    payload: {
+      groupId?: string | null;
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+    } = {}
+  ) =>
+    request<{
+      ok: boolean;
+      updatedCount: number;
+      servers: ManagedServer[];
+      collisions: PartitionCollision[];
+    }>('/api/partitions/auto-isolate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   deleteServer: (id: string) =>
     request<{ ok: boolean; servers: ManagedServer[] }>(`/api/servers/${id}`, { method: 'DELETE' }),
@@ -389,14 +475,18 @@ export const api = {
 
   listGroups: () => request<{ groups: ServerGroup[] }>('/api/groups'),
   saveGroup: (group: Partial<ServerGroup>) =>
-    request<{ group: ServerGroup; groups: ServerGroup[] }>('/api/groups', {
+    request<{ group: ServerGroup; groups: ServerGroup[]; servers?: ManagedServer[] }>('/api/groups', {
       method: 'POST',
       body: JSON.stringify(group),
     }),
   deleteGroup: (id: string) =>
-    request<{ ok: boolean; groups: ServerGroup[] }>(`/api/groups/${id}`, { method: 'DELETE' }),
+    request<{ ok: boolean; groups: ServerGroup[]; servers?: ManagedServer[] }>(`/api/groups/${id}`, { method: 'DELETE' }),
   groupAction: (id: string, action: 'start' | 'stop' | 'restart') =>
-    request<{ ok: boolean; servers: ManagedServer[] }>(`/api/groups/${id}/action`, {
+    request<{
+      ok: boolean;
+      results?: Array<{ serverId: string; name: string; ok: boolean; error?: string }>;
+      servers: ManagedServer[];
+    }>(`/api/groups/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
@@ -577,6 +667,14 @@ export const api = {
       body: JSON.stringify({ toolName, args }),
     }),
   clearMcpLogs: () => request<{ ok: boolean; logs: McpLogEntry[] }>('/api/mcp/logs', { method: 'DELETE' }),
+  diagnoseMcp: () =>
+    request<{
+      ok: boolean;
+      durationMs: number;
+      sseSessions: number;
+      checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+      logs: McpLogEntry[];
+    }>('/api/mcp/diagnose', { method: 'POST' }),
   getRuntimeArchitecture: (refresh = false) =>
     request<{
       activeRuntime: string;

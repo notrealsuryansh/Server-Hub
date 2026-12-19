@@ -36,6 +36,9 @@ export function inferRuntimeFromCommand(cmd: string, fallback: ServerRuntime = '
   const lower = cmd.toLowerCase();
   if (/\b(postgres|postgresql|pg_ctl)\b/.test(lower)) return 'postgres';
   if (/\b(mysql|mysqld|mariadb)\b/.test(lower)) return 'mysql';
+  if (/\b(mongodb|mongod|mongo)\b/.test(lower)) return 'mongodb';
+  if (/\b(sqlite|sqlite3)\b/.test(lower)) return 'sqlite';
+  if (/\b(qdrant)\b/.test(lower)) return 'qdrant';
   if (/\b(redis|redis-server)\b/.test(lower)) return 'redis';
   if (/\bnginx\b/.test(lower)) return 'nginx';
   if (/\bollama\b/.test(lower)) return 'ollama';
@@ -117,6 +120,9 @@ function normalizeServerEntry(
     'redis',
     'postgres',
     'mysql',
+    'mongodb',
+    'sqlite',
+    'qdrant',
     'nginx',
     'powershell',
     'bash',

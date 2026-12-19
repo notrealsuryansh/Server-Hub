@@ -20,6 +20,10 @@ jobs:
   ci-verify:
     name: Typecheck, Build & Sidecar Smoke Test
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      app_version: ${{ steps.version.outputs.app_version }}
+      bundle_version: ${{ steps.version.outputs.bundle_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,7 +45,18 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
+      - name: Run release versioning & updater manifest tests
+        run: npm run test:release-version
+
+      - name: Resolve CI release metadata
+        id: version
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: node scripts/sync-version.mjs --resolve-ci --dry-run --github-output "$GITHUB_OUTPUT"
+
       - name: Build React frontend
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: npm run build
 
       - name: Build & smoke-test standalone sidecar binary
@@ -154,18 +169,36 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Sync package, Tauri & Cargo versions
+        shell: pwsh
+        run: node scripts/sync-version.mjs --version "${{ needs.ci-verify.outputs.app_version }}" --tag "${{ needs.ci-verify.outputs.release_tag }}"
+
       - name: Build frontend & embedded sidecar binary
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.ci-verify.outputs.app_version }}
         run: ./build.ps1 -Target ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'windows' || matrix.target == 'aarch64-apple-darwin' && 'macos-arm64' || matrix.target == 'x86_64-apple-darwin' && 'macos-x64' || 'linux' }} -SkipTauri
+
+      - name: Configure Tauri updater signing
+        id: updater
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/configure-tauri-updater.mjs --target "${{ matrix.target }}" --repo "${{ github.repository }}" --github-output "$env:GITHUB_OUTPUT"
 
       - name: Build Tauri v2 desktop installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ needs.ci-verify.outputs.app_version }}
           TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater.outputs.signing_enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.updater.outputs.signing_enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
-          args: --target ${{ matrix.target }}
+          args: ${{ steps.updater.outputs.tauri_args }}
 
       - name: Upload built desktop installers
         uses: actions/upload-artifact@v4
@@ -178,7 +211,7 @@ jobs:
 
   publish-release:
     name: Publish Automated GitHub Release
-    needs: [build-desktop, docker-verify]
+    needs: [ci-verify, build-desktop, docker-verify]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -187,13 +220,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Download all platform installer artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: serverhub-*
           path: release-artifacts
 
-      - name: Collect installers & generate SHA256 checksums
+      - name: Collect installers, generate updater manifest & SHA256 checksums
+        env:
+          RELEASE_TAG: ${{ needs.ci-verify.outputs.release_tag }}
+          APP_VERSION: ${{ needs.ci-verify.outputs.app_version }}
         run: |
           mkdir -p release-assets
           find release-artifacts -type f \( \
@@ -202,7 +243,9 @@ jobs:
             -name '*.dmg' -o \
             -name '*.deb' -o \
             -name '*.rpm' -o \
-            -name '*.AppImage' \
+            -name '*.AppImage' -o \
+            -name '*.app.tar.gz' -o \
+            -name '*.sig' \
           \) -exec cp -v {} release-assets/ \;
 
           if [ -z "$(ls -A release-assets)" ]; then
@@ -210,24 +253,20 @@ jobs:
             exit 1
           fi
 
+          node scripts/generate-updater-manifest.mjs \
+            --assets-dir release-assets \
+            --tag "$RELEASE_TAG" \
+            --version "$APP_VERSION" \
+            --repo "${{ github.repository }}"
+
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets
 
-      - name: Resolve release tag & publish GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.ci-verify.outputs.release_tag }}
         run: |
-          APP_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")
-
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            RELEASE_TAG="${{ github.ref_name }}"
-          elif [[ -n "$INPUT_TAG" ]]; then
-            RELEASE_TAG="$INPUT_TAG"
-          else
-            RELEASE_TAG="v${APP_VERSION}-build.${{ github.run_number }}"
-          fi
-
           echo "Publishing GitHub Release: $RELEASE_TAG"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

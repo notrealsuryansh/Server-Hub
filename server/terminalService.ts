@@ -16,7 +16,10 @@ export class TerminalService {
 
   createSession(title?: string): { id: string; title: string; createdAt: string } {
     const id = crypto.randomUUID();
-    const proc = spawn('/bin/bash', ['--noprofile', '--norc'], {
+    const isWin = process.platform === 'win32';
+    const shellBin = isWin ? process.env.COMSPEC || 'cmd.exe' : '/bin/bash';
+    const shellArgs = isWin ? ['/Q'] : ['--noprofile', '--norc'];
+    const proc = spawn(shellBin, shellArgs, {
       cwd: WORKSPACE_ROOT,
       shell: false,
       env: {
@@ -48,6 +51,11 @@ export class TerminalService {
 
     proc.stdout.on('data', pushChunk);
     proc.stderr.on('data', pushChunk);
+    proc.on('error', (err) => {
+      const msg = `\n[Shell spawn error: ${err.message}]\n`;
+      session.buffer.push(msg);
+      for (const fn of session.listeners) fn(msg);
+    });
     proc.on('exit', (code) => {
       const msg = `\n[Process exited with code ${code ?? 0}]\n`;
       session.buffer.push(msg);

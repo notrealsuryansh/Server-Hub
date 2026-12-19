@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type {
   AppSettings,
+  DatabasePartitionEngine,
   EnvVariable,
   HostMetricsSnapshot,
   ManagedServer,
@@ -12,6 +13,13 @@ import type {
   RemoteServer,
   ServerGroup,
 } from '../src/shared/types';
+import {
+  allocateServerPartitions,
+  buildPartitionEnvVars,
+  detectPartitionCollisions,
+  normalizePartitionsConfig,
+  pickNextFreePort,
+} from '../src/shared/partitions';
 import {
   createWorkspaceDirectory,
   listWorkspaceDirectory,
@@ -60,7 +68,10 @@ function execShellBounded(
     throw new Error(`Working directory does not exist inside workspace: ${cwdRel}`);
   }
   return new Promise((resolve) => {
-    const child = spawn('/bin/bash', ['-lc', command], {
+    const isWin = process.platform === 'win32';
+    const shellBin = isWin ? process.env.ComSpec || 'cmd.exe' : '/bin/bash';
+    const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-lc', command];
+    const child = spawn(shellBin, shellArgs, {
       cwd,
       env: { ...process.env },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -194,13 +205,24 @@ const TOOLS: InternalTool[] = [
       properties: {
         id: { type: 'string', description: 'Optional existing server ID to update' },
         name: { type: 'string', description: 'Display name of the server' },
-        runtime: { type: 'string', enum: ['node', 'python', 'bun', 'go', 'postgres', 'redis', 'docker', 'custom'], default: 'custom' },
+        runtime: {
+          type: 'string',
+          enum: [
+            'node', 'python', 'bun', 'deno', 'go', 'rust', 'java', 'php', 'dotnet', 'ruby',
+            'ollama', 'redis', 'postgres', 'mysql', 'mongodb', 'sqlite', 'qdrant',
+            'nginx', 'powershell', 'bash', 'docker', 'custom',
+          ],
+          default: 'custom',
+        },
         command: { type: 'string', description: 'Launch command (executed directly without shell)' },
         cwd: { type: 'string', description: 'Working directory relative to workspace', default: '.' },
         port: { type: 'number', description: 'Optional TCP port number' },
+        autoPort: { type: 'boolean', description: 'Auto-assign next free port if omitted or conflicting' },
         groupId: { type: 'string', description: 'Optional group ID' },
         autoRestart: { type: 'boolean', default: true },
         ramLimitMb: { type: 'number', default: 1024 },
+        autoPartition: { type: 'boolean', description: 'Auto-allocate isolated Redis/Database/Qdrant partitions' },
+        partitions: { type: 'object', description: 'Optional explicit ServerPartitionsConfig object' },
       },
     },
     handler: async (args, deps) => {
@@ -212,15 +234,41 @@ const TOOLS: InternalTool[] = [
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
         throw new Error(`Working directory does not exist in workspace: ${cwd}`);
       }
-      const port = args.port !== undefined && args.port !== null ? Number(args.port) : null;
+      const allExisting = deps.store.listServerConfigs();
+      const existing = typeof args.id === 'string'
+        ? allExisting.find((s) => s.id === args.id)
+        : undefined;
+      const usedPorts = new Set<number>([3000]);
+      for (const s of allExisting) {
+        if (s.port && s.id !== existing?.id) usedPorts.add(s.port);
+      }
+      let port = args.port !== undefined && args.port !== null && String(args.port) !== '' ? Number(args.port) : (existing?.port ?? null);
       if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
         throw new Error('port must be an integer between 1 and 65535');
       }
-      const existing = typeof args.id === 'string'
-        ? deps.store.listServerConfigs().find((s) => s.id === args.id)
-        : undefined;
+      if (args.autoPort && (port === null || usedPorts.has(port))) {
+        port = pickNextFreePort(usedPorts, port || 4100);
+      }
       const now = new Date().toISOString();
       const id = existing?.id || (typeof args.id === 'string' && args.id ? args.id : crypto.randomUUID());
+      let partitions = args.partitions !== undefined
+        ? normalizePartitionsConfig(args.partitions)
+        : normalizePartitionsConfig(existing?.partitions || {});
+      if (args.autoPartition) {
+        partitions = allocateServerPartitions(
+          name,
+          allExisting.map((s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions })),
+          {
+            serverId: id,
+            redis: partitions.redis?.enabled ?? true,
+            database: partitions.database?.enabled ?? true,
+            databaseEngine: partitions.database?.engine || 'sqlite',
+            qdrant: partitions.qdrant?.enabled ?? true,
+            existing: partitions,
+          }
+        );
+      }
+      const nextGroupId = args.groupId !== undefined ? (args.groupId ? String(args.groupId) : null) : (existing?.groupId ?? null);
       deps.store.upsertServerConfig({
         id,
         name,
@@ -228,12 +276,14 @@ const TOOLS: InternalTool[] = [
         command,
         cwd,
         port,
-        groupId: args.groupId !== undefined ? (args.groupId ? String(args.groupId) : null) : (existing?.groupId ?? null),
+        groupId: nextGroupId,
         autoRestart: args.autoRestart !== undefined ? Boolean(args.autoRestart) : (existing?.autoRestart ?? true),
         ramLimitMb: args.ramLimitMb !== undefined ? Number(args.ramLimitMb) || 1024 : (existing?.ramLimitMb ?? 1024),
+        partitions,
         createdAt: existing?.createdAt || now,
         updatedAt: now,
       });
+      deps.store.syncGroupForServer(id, nextGroupId);
       deps.store.addActivity({
         id: crypto.randomUUID(),
         type: 'config',
@@ -243,6 +293,7 @@ const TOOLS: InternalTool[] = [
       });
       const servers = deps.processManager.listServers();
       deps.broadcastEvent('servers', servers);
+      deps.broadcastEvent('groups', deps.store.listGroups());
       return { server: servers.find((s) => s.id === id) };
     },
   },
@@ -266,7 +317,7 @@ const TOOLS: InternalTool[] = [
     name: 'batch_configure_servers',
     category: 'Servers',
     permission: 'manageServers',
-    description: 'Configure multiple managed servers at once and optionally assign them to a new or existing project group.',
+    description: 'Configure multiple managed servers at once with optional auto-ports, isolated Redis/DB/Qdrant partitions, and group assignment.',
     inputSchema: {
       type: 'object',
       required: ['servers'],
@@ -274,19 +325,36 @@ const TOOLS: InternalTool[] = [
         servers: {
           type: 'array',
           items: { type: 'object' },
-          description: 'Array of server configs { name, command, runtime?, cwd?, port?, autoRestart?, ramLimitMb? }',
+          description: 'Array of server configs { name, command, runtime?, cwd?, port?, autoRestart?, ramLimitMb?, partitions? }',
         },
         groupName: { type: 'string', description: 'Optional group name to create/assign all servers into' },
         groupId: { type: 'string', description: 'Optional existing group ID' },
+        autoAssignPorts: { type: 'boolean', default: true },
+        isolatePartitions: { type: 'boolean', default: false },
+        partitionServices: {
+          type: 'object',
+          properties: {
+            redis: { type: 'boolean' },
+            database: { type: 'boolean' },
+            databaseEngine: { type: 'string', enum: ['sqlite', 'postgres', 'mysql', 'mongodb'] },
+            qdrant: { type: 'boolean' },
+          },
+        },
       },
     },
     handler: async (args, deps) => {
       const servers = Array.isArray(args.servers) ? (args.servers as Array<Partial<ManagedServer>>) : [];
+      const ps = args.partitionServices && typeof args.partitionServices === 'object'
+        ? (args.partitionServices as { redis?: boolean; database?: boolean; databaseEngine?: DatabasePartitionEngine; qdrant?: boolean })
+        : undefined;
       return batchSaveServers(
         {
           servers,
           groupId: typeof args.groupId === 'string' ? args.groupId : null,
           groupName: typeof args.groupName === 'string' ? args.groupName : undefined,
+          autoAssignPorts: args.autoAssignPorts !== undefined ? Boolean(args.autoAssignPorts) : false,
+          isolatePartitions: Boolean(args.isolatePartitions),
+          partitionServices: ps,
         },
         {
           store: deps.store,
@@ -371,7 +439,7 @@ const TOOLS: InternalTool[] = [
     name: 'create_group',
     category: 'Groups',
     permission: 'manageServers',
-    description: 'Create or update a project service group.',
+    description: 'Create or update a project service group and sync server memberships.',
     inputSchema: {
       type: 'object',
       required: ['name'],
@@ -381,21 +449,30 @@ const TOOLS: InternalTool[] = [
         description: { type: 'string', default: '' },
         rootPath: { type: 'string', default: '.' },
         serverIds: { type: 'array', items: { type: 'string' }, default: [] },
+        dependencies: { type: 'array', items: { type: 'object' }, default: [] },
       },
     },
     handler: async (args, deps) => {
       const name = String(args.name || '').trim();
       if (!name) throw new Error('Group name is required');
+      const id = typeof args.id === 'string' && args.id ? args.id : crypto.randomUUID();
+      const existing = deps.store.listGroups().find((g) => g.id === id);
+      const serverIds = Array.isArray(args.serverIds) ? Array.from(new Set(args.serverIds.map(String))) : (existing?.serverIds ?? []);
       const group: ServerGroup = {
-        id: typeof args.id === 'string' && args.id ? args.id : crypto.randomUUID(),
+        id,
         name,
-        description: String(args.description || '').trim(),
-        rootPath: String(args.rootPath || '.').trim() || '.',
-        serverIds: Array.isArray(args.serverIds) ? args.serverIds.map(String) : [],
-        dependencies: [],
-        createdAt: new Date().toISOString(),
+        description: args.description !== undefined ? String(args.description).trim() : (existing?.description ?? ''),
+        rootPath: args.rootPath !== undefined ? String(args.rootPath).trim() || '.' : (existing?.rootPath ?? '.'),
+        serverIds,
+        dependencies: Array.isArray(args.dependencies)
+          ? (args.dependencies as ServerGroup['dependencies'])
+          : (existing?.dependencies ?? []),
+        createdAt: existing?.createdAt || new Date().toISOString(),
       };
       deps.store.upsertGroup(group);
+      deps.store.syncServerGroupMemberships(group.id, serverIds);
+      deps.broadcastEvent('groups', deps.store.listGroups());
+      deps.broadcastEvent('servers', deps.processManager.listServers());
       return { group };
     },
   },
@@ -413,20 +490,39 @@ const TOOLS: InternalTool[] = [
       },
     },
     handler: async (args, deps) => {
+      const action = String(args.action || '');
+      if (action !== 'start' && action !== 'stop' && action !== 'restart') {
+        throw new Error('action must be start, stop, or restart');
+      }
       const group = deps.store.listGroups().find((g) => g.id === String(args.groupId || ''));
       if (!group) throw new Error('Group not found');
-      const action = String(args.action || '');
       const rawMembers = deps.processManager
         .listServers()
         .filter((s) => s.groupId === group.id || group.serverIds.includes(s.id));
-      const members = orderServersByDependencies(rawMembers, group.dependencies, action === 'stop');
+      const settings = deps.store.getSettings();
+      const members = settings.processManagement.respectDependencies
+        ? orderServersByDependencies(rawMembers, group.dependencies, action === 'stop')
+        : rawMembers;
+      const results: Array<{ serverId: string; name: string; ok: boolean; error?: string }> = [];
       for (const m of members) {
-        if (action === 'start') deps.processManager.startServer(m.id);
-        else if (action === 'stop') await deps.processManager.stopServer(m.id);
-        else if (action === 'restart') await deps.processManager.restartServer(m.id);
-        else throw new Error('action must be start, stop, or restart');
+        if (action === 'start') {
+          const r = deps.processManager.startServer(m.id);
+          results.push({ serverId: m.id, name: m.name, ok: r.ok, error: r.error });
+        } else if (action === 'stop') {
+          const r = await deps.processManager.stopServer(m.id);
+          results.push({ serverId: m.id, name: m.name, ok: r.ok, error: r.error });
+        } else {
+          const r = await deps.processManager.restartServer(m.id);
+          results.push({ serverId: m.id, name: m.name, ok: r.ok, error: r.error });
+        }
       }
-      return { ok: true, groupId: group.id, affectedServers: members.map((m) => m.id) };
+      deps.broadcastEvent('servers', deps.processManager.listServers());
+      return {
+        ok: results.every((r) => r.ok),
+        groupId: group.id,
+        affectedServers: members.map((m) => m.id),
+        results,
+      };
     },
   },
   {
@@ -441,6 +537,8 @@ const TOOLS: InternalTool[] = [
     },
     handler: async (args, deps) => {
       deps.store.deleteGroup(String(args.groupId || ''));
+      deps.broadcastEvent('groups', deps.store.listGroups());
+      deps.broadcastEvent('servers', deps.processManager.listServers());
       return { ok: true };
     },
   },
@@ -786,6 +884,10 @@ const TOOLS: InternalTool[] = [
         notifications: {
           ...cur.notifications,
           ...((args.notifications as Partial<AppSettings['notifications']>) || {}),
+          telegram: {
+            ...cur.notifications.telegram,
+            ...(((args.notifications as Partial<AppSettings['notifications']>)?.telegram) || {}),
+          },
         },
       };
       const saved = deps.store.saveSettings(next);
@@ -832,7 +934,17 @@ const TOOLS: InternalTool[] = [
     },
     handler: async (args, deps) => {
       if (typeof args.repoPath === 'string' && args.repoPath.trim()) {
-        return getRepoStatus(args.repoPath.trim());
+        const repoPath = args.repoPath.trim();
+        try {
+          const status = await getRepoStatus(repoPath);
+          return { isRepo: true, ...status, repoPath: status.repoPath || repoPath };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/not a git repository/i.test(msg)) {
+            return { isRepo: false, repoPath, branch: null, changes: [], message: 'Directory is not a Git repository.' };
+          }
+          throw err;
+        }
       }
       return { repos: await discoverGitRepos(deps.processManager.listServers()) };
     },
@@ -871,24 +983,36 @@ const TOOLS: InternalTool[] = [
         method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'], default: 'GET' },
         url: { type: 'string' },
         bodyText: { type: 'string', default: '' },
+        headers: { type: 'object', description: 'Optional key-value HTTP headers' },
+        params: { type: 'object', description: 'Optional key-value query parameters' },
         envScope: { type: 'string', default: 'global' },
       },
     },
-    handler: async (args, deps) =>
-      executeApiRequest(
+    handler: async (args, deps) => {
+      const toKvRows = (raw: unknown) =>
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? Object.entries(raw as Record<string, unknown>).map(([key, value], idx) => ({
+              id: `kv-${idx}`,
+              enabled: true,
+              key,
+              value: String(value ?? ''),
+            }))
+          : [];
+      return executeApiRequest(
         {
           name: 'MCP Request',
           method: (args.method as 'GET') || 'GET',
           url: String(args.url || ''),
-          params: [],
-          headers: [],
+          params: toKvRows(args.params),
+          headers: toKvRows(args.headers),
           bodyMode: args.bodyText ? 'json' : 'none',
           bodyText: typeof args.bodyText === 'string' ? args.bodyText : '',
           auth: { type: 'none' },
           envScope: typeof args.envScope === 'string' ? args.envScope : 'global',
         },
         deps.store
-      ),
+      );
+    },
   },
   {
     name: 'list_webhooks',
@@ -902,6 +1026,109 @@ const TOOLS: InternalTool[] = [
     handler: async (args, deps) => ({
       webhooks: deps.store.listWebhooks(Math.min(100, Math.max(1, Number(args.limit) || 30))),
     }),
+  },
+
+  // Isolated Service Partitions & MCP Self-Diagnosis
+  {
+    name: 'list_partitions',
+    category: 'Partitions',
+    permission: 'readTelemetry',
+    description: 'List isolated Redis, Database, Qdrant, and custom service partitions across all servers along with any collision warnings.',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async (_args, deps) => {
+      const servers = deps.processManager.listServers();
+      return {
+        partitions: servers.map((s) => ({
+          serverId: s.id,
+          serverName: s.name,
+          port: s.port,
+          groupId: s.groupId,
+          partitions: s.partitions || {},
+          envPreview: buildPartitionEnvVars(s, { maskSecrets: true }),
+        })),
+        collisions: detectPartitionCollisions(servers),
+      };
+    },
+  },
+  {
+    name: 'configure_server_partitions',
+    category: 'Partitions',
+    permission: 'manageServers',
+    description: 'Auto-allocate or update isolated Redis, Database (SQLite/Postgres/MySQL/MongoDB), and Qdrant partitions for a server.',
+    inputSchema: {
+      type: 'object',
+      required: ['serverId'],
+      properties: {
+        serverId: { type: 'string' },
+        autoAllocate: { type: 'boolean', default: true },
+        redis: { type: 'boolean' },
+        database: { type: 'boolean' },
+        databaseEngine: { type: 'string', enum: ['sqlite', 'postgres', 'mysql', 'mongodb'] },
+        qdrant: { type: 'boolean' },
+        partitions: { type: 'object' },
+      },
+    },
+    handler: async (args, deps) => {
+      const serverId = String(args.serverId || '');
+      const all = deps.store.listServerConfigs();
+      const target = all.find((s) => s.id === serverId);
+      if (!target) throw new Error('Server not found');
+      const nextPartitions = args.autoAllocate !== false
+        ? allocateServerPartitions(
+            target.name,
+            all.map((s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions })),
+            {
+              serverId,
+              redis: args.redis !== undefined ? Boolean(args.redis) : target.partitions?.redis?.enabled ?? true,
+              database: args.database !== undefined ? Boolean(args.database) : target.partitions?.database?.enabled ?? true,
+              databaseEngine: (args.databaseEngine as DatabasePartitionEngine) || target.partitions?.database?.engine || 'sqlite',
+              qdrant: args.qdrant !== undefined ? Boolean(args.qdrant) : target.partitions?.qdrant?.enabled ?? false,
+              existing: args.partitions ? normalizePartitionsConfig(args.partitions) : target.partitions,
+            }
+          )
+        : normalizePartitionsConfig(args.partitions || target.partitions || {});
+      deps.store.upsertServerConfig({ ...target, partitions: nextPartitions, updatedAt: new Date().toISOString() });
+      const servers = deps.processManager.listServers();
+      deps.broadcastEvent('servers', servers);
+      const updated = servers.find((s) => s.id === serverId);
+      return {
+        server: updated,
+        envPreview: updated ? buildPartitionEnvVars(updated, { maskSecrets: true }) : {},
+        collisions: detectPartitionCollisions(servers),
+      };
+    },
+  },
+  {
+    name: 'diagnose_mcp',
+    category: 'Diagnostics',
+    permission: 'readTelemetry',
+    description: 'Run a full self-diagnosis of the MCP gateway, tool registry, resources, prompts, permissions, and partition health.',
+    inputSchema: { type: 'object', properties: {} },
+    handler: async (_args, deps) => {
+      const cfg = deps.store.getMcpConfig();
+      const servers = deps.processManager.listServers();
+      const collisions = detectPartitionCollisions(servers);
+      const groups = deps.store.listGroups();
+      const orphanedGroupRefs = groups.reduce(
+        (acc, g) => acc + g.serverIds.filter((id) => !servers.some((s) => s.id === id)).length,
+        0
+      );
+      return {
+        ok: true,
+        enabled: cfg.enabled,
+        requireAuth: cfg.requireAuth,
+        permissions: cfg.permissions,
+        toolCount: TOOLS.length,
+        enabledToolCount: TOOLS.filter((t) => cfg.permissions[t.permission]).length,
+        resourceCount: RESOURCES.length,
+        promptCount: PROMPTS.length,
+        serverCount: servers.length,
+        groupCount: groups.length,
+        orphanedGroupRefs,
+        partitionCollisions: collisions.length,
+        collisions,
+      };
+    },
   },
 ];
 

@@ -99,9 +99,10 @@ docker logs -f serverhub
 
 ### GitHub Actions CI/CD (`.github/workflows/ci-cd.yml`)
 On every push/PR to `main`/`master` or release tag `v*`:
-1. **`ci-verify`**: Runs `npm ci`, `npm run lint`, `npm run build`, builds the standalone sidecar binary, and smoke-tests `/api/health`, `/api/metrics`, and `/api/servers`.
+1. **`ci-verify`**: Runs `npm ci`, `npm run lint`, `npm run test:release-version`, resolves deterministic release metadata via `scripts/sync-version.mjs`, builds the frontend, compiles the standalone sidecar binary, and smoke-tests `/api/health`, `/api/metrics`, `/api/servers`, `/api/docker/status`, and `/api/alerts`.
 2. **`docker-verify`**: Builds `Dockerfile`, starts the container, and tests the web app + API endpoints.
-3. **`build-desktop`**: Builds universal Tauri v2 installers for Windows x64, macOS Apple Silicon, macOS Intel, and Linux x64.
+3. **`build-desktop`**: Syncs `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` versions (using WiX-safe numeric `MAJOR.MINOR.PATCH` for MSI/Cargo), passes optional `TAURI_SIGNING_PRIVATE_KEY` secrets, and builds universal Tauri v2 installers for Windows x64, macOS Apple Silicon, macOS Intel, and Linux x64.
+4. **`publish-release`**: Publishes all installers, `SHA256SUMS.txt`, and a Tauri v2 `latest.json` updater manifest (via `scripts/generate-updater-manifest.mjs`) atomically to GitHub Releases.
 
 ---
 
@@ -152,6 +153,9 @@ Open **Settings → Appearance** to customize:
 - **`sqlite` error when starting locally:** Ensure Node.js `v22.5+` is active (`node -v`).
 - **Docker build fails on corporate network or cached layer:** Run `docker build --no-cache -t serverhub:latest .`.
 - **Database reset:** Stop the app/container and remove `/app/data/serverhub.db` (or `data/serverhub.db` locally).
-# Release versions and cloud configuration
 
-TUI embeds its release version at build time. The build first checks the latest public GitHub release for `notrealsuryansh/TUI`, removes a leading `v` from the release tag, and falls back to the version in `package.json` when GitHub is unavailable or has no release. TUI does not contact GitHub at runtime and does not require cloud-AI credentials. Ollama remains a local runtime integration.
+## 8. Release Versions & Cloud Configuration
+
+ServerHub embeds its release version at build time. In CI, `APP_VERSION` guarantees the frontend, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` (numeric `MAJOR.MINOR.PATCH` for WiX MSI compatibility), and the GitHub Release stay aligned. Outside CI, Vite checks the latest public GitHub release for `notrealsuryansh/Server-Hub`, strips a leading `v`, and falls back to `package.json` when offline. ServerHub does not require cloud-AI credentials; Ollama remains a local runtime integration.
+
+Signed Tauri binary auto-updates are pre-wired in **Settings → About → Software Updates**. Add `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PUBLIC_KEY` (and optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) to GitHub repository secrets so CI automatically signs installers, injects the public key, and emits `latest.json` with `.sig` signatures. Unsigned builds safely fall back to checking GitHub Releases.

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults';
+import { normalizePartitionsConfig } from '../src/shared/partitions';
 import type {
   ActivityItem,
   AlertItem,
@@ -19,6 +20,7 @@ import type {
   McpLogEntry,
   RemoteServer,
   ServerGroup,
+  ServerPartitionsConfig,
   ServerRepoLink,
   StorageStats,
   WebhookEvent,
@@ -58,6 +60,7 @@ export class LocalStore {
     this.db = this.openHealthyDatabase();
     this.configurePragmas(this.db);
     this.initSchema();
+    this.ensureServersPartitionsColumn();
   }
 
   private configurePragmas(db: DatabaseSync) {
@@ -178,6 +181,7 @@ export class LocalStore {
         group_id TEXT,
         auto_restart INTEGER NOT NULL DEFAULT 1,
         ram_limit_mb INTEGER NOT NULL DEFAULT 1024,
+        partitions_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -438,6 +442,17 @@ export class LocalStore {
       .run('last_running_servers', JSON.stringify(Array.from(new Set(ids))));
   }
 
+  private ensureServersPartitionsColumn() {
+    try {
+      const cols = this.db.prepare('PRAGMA table_info(servers)').all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'partitions_json')) {
+        this.db.exec("ALTER TABLE servers ADD COLUMN partitions_json TEXT NOT NULL DEFAULT '{}'");
+      }
+    } catch (err) {
+      console.warn('[ServerHub Store] Failed to migrate partitions_json column:', err);
+    }
+  }
+
   listServerConfigs(): Omit<
     ManagedServer,
     'status' | 'pid' | 'startedAt' | 'cpuPercent' | 'ramMb' | 'uptimeSeconds' | 'restartCount' | 'lastExitCode'
@@ -452,23 +467,33 @@ export class LocalStore {
       group_id: string | null;
       auto_restart: number;
       ram_limit_mb: number;
+      partitions_json?: string;
       created_at: string;
       updated_at: string;
     }>;
 
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      runtime: r.runtime,
-      command: r.command,
-      cwd: r.cwd,
-      port: r.port,
-      groupId: r.group_id,
-      autoRestart: Boolean(r.auto_restart),
-      ramLimitMb: r.ram_limit_mb,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map((r) => {
+      let partitions: ServerPartitionsConfig = {};
+      try {
+        partitions = normalizePartitionsConfig(JSON.parse(r.partitions_json || '{}'));
+      } catch {
+        partitions = {};
+      }
+      return {
+        id: r.id,
+        name: r.name,
+        runtime: r.runtime,
+        command: r.command,
+        cwd: r.cwd,
+        port: r.port,
+        groupId: r.group_id,
+        autoRestart: Boolean(r.auto_restart),
+        ramLimitMb: r.ram_limit_mb,
+        partitions,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    });
   }
 
   upsertServerConfig(server: {
@@ -481,13 +506,15 @@ export class LocalStore {
     groupId: string | null;
     autoRestart: boolean;
     ramLimitMb: number;
+    partitions?: ServerPartitionsConfig;
     createdAt: string;
     updatedAt: string;
   }) {
+    const partitionsJson = JSON.stringify(normalizePartitionsConfig(server.partitions || {}));
     this.db
       .prepare(
-        `INSERT INTO servers (id, name, runtime, command, cwd, port, group_id, auto_restart, ram_limit_mb, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO servers (id, name, runtime, command, cwd, port, group_id, auto_restart, ram_limit_mb, partitions_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            runtime = excluded.runtime,
@@ -497,6 +524,7 @@ export class LocalStore {
            group_id = excluded.group_id,
            auto_restart = excluded.auto_restart,
            ram_limit_mb = excluded.ram_limit_mb,
+           partitions_json = excluded.partitions_json,
            updated_at = excluded.updated_at`
       )
       .run(
@@ -509,12 +537,44 @@ export class LocalStore {
         server.groupId,
         server.autoRestart ? 1 : 0,
         server.ramLimitMb,
+        partitionsJson,
         server.createdAt,
         server.updatedAt
       );
   }
 
+  syncServerGroupMemberships(groupId: string, serverIds: string[]) {
+    const targetSet = new Set(serverIds);
+    const allServers = this.listServerConfigs();
+    for (const s of allServers) {
+      if (targetSet.has(s.id) && s.groupId !== groupId) {
+        this.db.prepare('UPDATE servers SET group_id = ?, updated_at = ? WHERE id = ?').run(groupId, new Date().toISOString(), s.id);
+      } else if (!targetSet.has(s.id) && s.groupId === groupId) {
+        this.db.prepare('UPDATE servers SET group_id = NULL, updated_at = ? WHERE id = ?').run(new Date().toISOString(), s.id);
+      }
+    }
+  }
+
+  syncGroupForServer(serverId: string, nextGroupId: string | null) {
+    const groups = this.listGroups();
+    for (const g of groups) {
+      const has = g.serverIds.includes(serverId);
+      if (nextGroupId && g.id === nextGroupId && !has) {
+        this.upsertGroup({ ...g, serverIds: [...g.serverIds, serverId] });
+      } else if (g.id !== nextGroupId && has) {
+        this.upsertGroup({
+          ...g,
+          serverIds: g.serverIds.filter((id) => id !== serverId),
+          dependencies: g.dependencies
+            .filter((d) => d.serverId !== serverId)
+            .map((d) => ({ ...d, dependsOn: d.dependsOn.filter((dep) => dep !== serverId) })),
+        });
+      }
+    }
+  }
+
   deleteServerConfig(id: string) {
+    this.syncGroupForServer(id, null);
     this.db.prepare('DELETE FROM servers WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM env_vars WHERE scope = ?').run(id);
     this.db.prepare('DELETE FROM git_repo_links WHERE server_id = ?').run(id);

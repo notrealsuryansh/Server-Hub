@@ -2,11 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  allocateServerPartitions,
+  normalizePartitionsConfig,
+  pickNextFreePort,
+} from '../src/shared/partitions';
+import {
   parseImportPayload,
   type BatchServerDraft,
   type ImportSourceFormat,
 } from '../src/shared/configImport';
-import type { ManagedServer, ServerGroup } from '../src/shared/types';
+import type { DatabasePartitionEngine, ManagedServer, ServerGroup, ServerPartitionsConfig } from '../src/shared/types';
 import { resolveSafeWorkspacePath, WORKSPACE_ROOT } from './fileService';
 import type { ProcessManager } from './processManager';
 import type { LocalStore } from './store';
@@ -178,6 +183,14 @@ export interface BatchSaveInput {
   groupId?: string | null;
   groupName?: string;
   groupDescription?: string;
+  autoAssignPorts?: boolean;
+  isolatePartitions?: boolean;
+  partitionServices?: {
+    redis?: boolean;
+    database?: boolean;
+    databaseEngine?: DatabasePartitionEngine;
+    qdrant?: boolean;
+  };
 }
 
 export function batchSaveServers(
@@ -193,6 +206,15 @@ export function batchSaveServers(
   }
 
   const settings = deps.store.getSettings();
+  const existingServers = deps.store.listServerConfigs();
+  const usedPorts = new Set<number>([3000]);
+  for (const es of existingServers) {
+    if (es.port) usedPorts.add(es.port);
+  }
+  const virtualServers: Array<Pick<ManagedServer, 'id' | 'name' | 'port' | 'partitions'>> = existingServers.map(
+    (s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions })
+  );
+
   const validated: Array<{
     id: string;
     name: string;
@@ -202,6 +224,7 @@ export function batchSaveServers(
     port: number | null;
     autoRestart: boolean;
     ramLimitMb: number;
+    partitions: ServerPartitionsConfig;
     createdAt: string;
     groupId: string | null;
   }> = [];
@@ -222,16 +245,34 @@ export function batchSaveServers(
       throw new Error(`Row ${i + 1} (${name}): working directory does not exist in workspace: ${cwd}`);
     }
 
-    const port =
+    let port =
       raw.port !== null && raw.port !== undefined && String(raw.port) !== ''
         ? Number(raw.port)
         : null;
     if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
       throw new Error(`Row ${i + 1} (${name}): port must be between 1 and 65535.`);
     }
+    if (input.autoAssignPorts && (port === null || usedPorts.has(port))) {
+      port = pickNextFreePort(usedPorts, port || 4100 + i * 10);
+    }
+    if (port !== null) usedPorts.add(port);
 
-    validated.push({
-      id: typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID(),
+    const id = typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID();
+    let partitions = normalizePartitionsConfig(raw.partitions);
+    if (input.isolatePartitions) {
+      const svcs = input.partitionServices || {};
+      partitions = allocateServerPartitions(name, virtualServers, {
+        serverId: id,
+        redis: svcs.redis ?? partitions.redis?.enabled ?? true,
+        database: svcs.database ?? partitions.database?.enabled ?? true,
+        databaseEngine: svcs.databaseEngine || partitions.database?.engine || 'sqlite',
+        qdrant: svcs.qdrant ?? partitions.qdrant?.enabled ?? false,
+        existing: partitions,
+      });
+    }
+
+    const entry = {
+      id,
       name,
       runtime: raw.runtime || 'custom',
       command,
@@ -239,9 +280,12 @@ export function batchSaveServers(
       port,
       autoRestart: raw.autoRestart ?? settings.processManagement.defaultAutoRestart,
       ramLimitMb: Number(raw.ramLimitMb) > 0 ? Number(raw.ramLimitMb) : 1024,
+      partitions,
       createdAt: raw.createdAt || now,
       groupId: raw.groupId ?? null,
-    });
+    };
+    validated.push(entry);
+    virtualServers.push({ id: entry.id, name: entry.name, port: entry.port, partitions: entry.partitions });
   }
 
   let resolvedGroup: ServerGroup | null = null;
@@ -288,6 +332,9 @@ export function batchSaveServers(
       groupId: resolvedGroup ? resolvedGroup.id : s.groupId,
       updatedAt: now,
     });
+    if (!resolvedGroup && s.groupId) {
+      deps.store.syncGroupForServer(s.id, s.groupId);
+    }
   }
 
   deps.store.addActivity({
@@ -301,13 +348,15 @@ export function batchSaveServers(
   });
 
   const servers = deps.processManager.listServers();
+  const groups = deps.store.listGroups();
   deps.broadcastEvent('servers', servers);
+  deps.broadcastEvent('groups', groups);
 
   return {
     createdCount: validated.length,
     createdIds: validated.map((s) => s.id),
     group: resolvedGroup,
     servers,
-    groups: deps.store.listGroups(),
+    groups,
   };
 }

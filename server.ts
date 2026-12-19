@@ -10,6 +10,7 @@ import type {
   AppSettings,
   ApiCollectionItem,
   ApiRequestDraft,
+  DatabasePartitionEngine,
   DoctorFixAction,
   EnvVariable,
   HostMetricsSnapshot,
@@ -19,6 +20,15 @@ import type {
   ServerRepoLink,
   TelegramParseMode,
 } from './src/shared/types';
+import {
+  allocateServerPartitions,
+  buildCompanionServiceDrafts,
+  buildPartitionEnvVars,
+  detectPartitionCollisions,
+  getRequiredPartitionDirs,
+  normalizePartitionsConfig,
+  pickNextFreePort,
+} from './src/shared/partitions';
 import {
   createWorkspaceDirectory,
   listWorkspaceDirectory,
@@ -425,7 +435,16 @@ async function bootstrap() {
   });
 
   app.post('/api/servers', (req, res) => {
-    const body = req.body as Partial<ManagedServer>;
+    const body = req.body as Partial<ManagedServer> & {
+      autoPort?: boolean;
+      autoPartition?: boolean;
+      partitionServices?: {
+        redis?: boolean;
+        database?: boolean;
+        databaseEngine?: DatabasePartitionEngine;
+        qdrant?: boolean;
+      };
+    };
     const name = String(body.name || '').trim();
     const command = String(body.command || '').trim();
     if (!name || !command) {
@@ -445,16 +464,47 @@ async function bootstrap() {
       return;
     }
 
-    const port = body.port !== null && body.port !== undefined && String(body.port) !== '' ? Number(body.port) : null;
+    const existingAll = store.listServerConfigs();
+    const existing = body.id ? existingAll.find((s) => s.id === body.id) : undefined;
+    const usedPorts = new Set<number>([3000]);
+    for (const s of existingAll) {
+      if (s.port && s.id !== existing?.id) usedPorts.add(s.port);
+    }
+
+    let port = body.port !== null && body.port !== undefined && String(body.port) !== '' ? Number(body.port) : null;
     if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
       res.status(400).json({ error: 'Port must be between 1 and 65535.' });
       return;
+    }
+    if (body.autoPort && (port === null || usedPorts.has(port))) {
+      port = pickNextFreePort(usedPorts, port || 4100);
     }
 
     const now = new Date().toISOString();
     const id = body.id && typeof body.id === 'string' ? body.id : crypto.randomUUID();
     const settings = store.getSettings();
 
+    let partitions = body.partitions !== undefined
+      ? normalizePartitionsConfig(body.partitions)
+      : normalizePartitionsConfig(existing?.partitions || {});
+
+    if (body.autoPartition) {
+      const svcs = body.partitionServices || {};
+      partitions = allocateServerPartitions(
+        name,
+        existingAll.map((s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions })),
+        {
+          serverId: id,
+          redis: svcs.redis ?? partitions.redis?.enabled ?? true,
+          database: svcs.database ?? partitions.database?.enabled ?? true,
+          databaseEngine: svcs.databaseEngine || partitions.database?.engine || 'sqlite',
+          qdrant: svcs.qdrant ?? partitions.qdrant?.enabled ?? false,
+          existing: partitions,
+        }
+      );
+    }
+
+    const nextGroupId = body.groupId || null;
     store.upsertServerConfig({
       id,
       name,
@@ -462,12 +512,24 @@ async function bootstrap() {
       command,
       cwd,
       port,
-      groupId: body.groupId || null,
+      groupId: nextGroupId,
       autoRestart: body.autoRestart ?? settings.processManagement.defaultAutoRestart,
       ramLimitMb: Number(body.ramLimitMb) || 1024,
-      createdAt: body.createdAt || now,
+      partitions,
+      createdAt: existing?.createdAt || body.createdAt || now,
       updatedAt: now,
     });
+    store.syncGroupForServer(id, nextGroupId);
+
+    // Ensure isolated partition directories exist immediately on save
+    for (const relDir of getRequiredPartitionDirs({ id, name, partitions })) {
+      try {
+        const absDir = resolveSafeWorkspacePath(relDir);
+        if (!fs.existsSync(absDir)) fs.mkdirSync(absDir, { recursive: true });
+      } catch {
+        // ignore invalid dir
+      }
+    }
 
     store.addActivity({
       id: crypto.randomUUID(),
@@ -478,8 +540,10 @@ async function bootstrap() {
     });
 
     const servers = processManager.listServers();
+    const groups = store.listGroups();
     broadcastEvent('servers', servers);
-    res.status(201).json({ server: servers.find((s) => s.id === id), servers });
+    broadcastEvent('groups', groups);
+    res.status(201).json({ server: servers.find((s) => s.id === id), servers, groups });
   });
 
   app.get('/api/servers/discover', (req, res) => {
@@ -498,6 +562,14 @@ async function bootstrap() {
         groupId?: string | null;
         groupName?: string;
         groupDescription?: string;
+        autoAssignPorts?: boolean;
+        isolatePartitions?: boolean;
+        partitionServices?: {
+          redis?: boolean;
+          database?: boolean;
+          databaseEngine?: DatabasePartitionEngine;
+          qdrant?: boolean;
+        };
       };
       const result = batchSaveServers(
         {
@@ -505,6 +577,9 @@ async function bootstrap() {
           groupId: body.groupId,
           groupName: body.groupName,
           groupDescription: body.groupDescription,
+          autoAssignPorts: body.autoAssignPorts,
+          isolatePartitions: body.isolatePartitions,
+          partitionServices: body.partitionServices,
         },
         { store, processManager, broadcastEvent }
       );
@@ -522,29 +597,238 @@ async function bootstrap() {
       return;
     }
     const body = req.body as Partial<ManagedServer>;
+
+    const nextCwd = body.cwd !== undefined ? String(body.cwd).trim() || '.' : existing.cwd;
+    try {
+      const resolved = resolveSafeWorkspacePath(nextCwd);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+        res.status(400).json({ error: `Working directory does not exist inside workspace: ${nextCwd}` });
+        return;
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid working directory.' });
+      return;
+    }
+
+    let nextPort = existing.port;
+    if (body.port !== undefined) {
+      if (body.port === null || String(body.port) === '') {
+        nextPort = null;
+      } else {
+        const parsed = Number(body.port);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+          res.status(400).json({ error: 'Port must be an integer between 1 and 65535.' });
+          return;
+        }
+        nextPort = parsed;
+      }
+    }
+
+    const nextGroupId = body.groupId !== undefined ? (body.groupId || null) : existing.groupId;
+    const nextPartitions = body.partitions !== undefined
+      ? normalizePartitionsConfig(body.partitions)
+      : existing.partitions;
+
     const updated = {
       ...existing,
       name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
       runtime: body.runtime ?? existing.runtime,
       command: body.command !== undefined ? String(body.command).trim() || existing.command : existing.command,
-      cwd: body.cwd !== undefined ? String(body.cwd).trim() || '.' : existing.cwd,
-      port: body.port !== undefined ? (body.port === null ? null : Number(body.port)) : existing.port,
-      groupId: body.groupId !== undefined ? body.groupId : existing.groupId,
+      cwd: nextCwd,
+      port: nextPort,
+      groupId: nextGroupId,
       autoRestart: body.autoRestart !== undefined ? Boolean(body.autoRestart) : existing.autoRestart,
-      ramLimitMb: body.ramLimitMb !== undefined ? Number(body.ramLimitMb) || existing.ramLimitMb : existing.ramLimitMb,
+      ramLimitMb: body.ramLimitMb !== undefined ? Math.max(64, Number(body.ramLimitMb) || existing.ramLimitMb) : existing.ramLimitMb,
+      partitions: nextPartitions,
       updatedAt: new Date().toISOString(),
     };
     store.upsertServerConfig(updated);
+    if (body.groupId !== undefined) {
+      store.syncGroupForServer(id, nextGroupId);
+    }
+    const servers = processManager.listServers();
+    const groups = store.listGroups();
+    broadcastEvent('servers', servers);
+    broadcastEvent('groups', groups);
+    res.json({ server: servers.find((s) => s.id === id), servers, groups });
+  });
+
+  // Per-server Isolated Service Partitions (Redis, Database, Qdrant, custom)
+  app.get('/api/partitions', (_req, res) => {
+    const servers = processManager.listServers();
+    const usedPorts = new Set<number>([3000]);
+    for (const s of servers) {
+      if (s.port) usedPorts.add(s.port);
+    }
+    res.json({
+      partitions: servers.map((s) => ({
+        serverId: s.id,
+        serverName: s.name,
+        runtime: s.runtime,
+        status: s.status,
+        port: s.port,
+        groupId: s.groupId,
+        partitions: s.partitions || {},
+        envPreview: buildPartitionEnvVars(s, { maskSecrets: true }),
+        requiredDirs: getRequiredPartitionDirs(s),
+      })),
+      collisions: detectPartitionCollisions(servers),
+      nextFreePort: pickNextFreePort(usedPorts, 4100),
+    });
+  });
+
+  app.post('/api/servers/:id/partitions/auto', (req, res) => {
+    const id = req.params.id;
+    const all = store.listServerConfigs();
+    const target = all.find((s) => s.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Server not found.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+      dedicatedPorts?: boolean;
+    };
+    const nextPartitions = allocateServerPartitions(
+      target.name,
+      all.map((s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions })),
+      {
+        serverId: id,
+        redis: body.redis ?? target.partitions?.redis?.enabled ?? true,
+        database: body.database ?? target.partitions?.database?.enabled ?? true,
+        databaseEngine: body.databaseEngine || target.partitions?.database?.engine || 'sqlite',
+        qdrant: body.qdrant ?? target.partitions?.qdrant?.enabled ?? true,
+        dedicatedPorts: Boolean(body.dedicatedPorts),
+        existing: target.partitions,
+      }
+    );
+    store.upsertServerConfig({ ...target, partitions: nextPartitions, updatedAt: new Date().toISOString() });
+    for (const relDir of getRequiredPartitionDirs({ id, name: target.name, partitions: nextPartitions })) {
+      try {
+        const absDir = resolveSafeWorkspacePath(relDir);
+        if (!fs.existsSync(absDir)) fs.mkdirSync(absDir, { recursive: true });
+      } catch {
+        // ignore invalid dir
+      }
+    }
     const servers = processManager.listServers();
     broadcastEvent('servers', servers);
-    res.json({ server: servers.find((s) => s.id === id), servers });
+    const updated = servers.find((s) => s.id === id);
+    res.json({
+      server: updated,
+      servers,
+      envPreview: updated ? buildPartitionEnvVars(updated, { maskSecrets: true }) : {},
+      collisions: detectPartitionCollisions(servers),
+    });
+  });
+
+  app.post('/api/servers/:id/partitions/provision', (req, res) => {
+    const id = req.params.id;
+    const target = store.listServerConfigs().find((s) => s.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Server not found.' });
+      return;
+    }
+    const createCompanions = Boolean(req.body?.createCompanions);
+    const createdDirs: string[] = [];
+    for (const relDir of getRequiredPartitionDirs(target)) {
+      try {
+        const absDir = resolveSafeWorkspacePath(relDir);
+        if (!fs.existsSync(absDir)) fs.mkdirSync(absDir, { recursive: true });
+        createdDirs.push(relDir);
+      } catch {
+        // skip unsafe dir
+      }
+    }
+    let createdCompanions: ManagedServer[] = [];
+    if (createCompanions) {
+      const all = store.listServerConfigs();
+      const drafts = buildCompanionServiceDrafts(target, all);
+      if (drafts.length > 0) {
+        const batch = batchSaveServers(
+          {
+            servers: drafts,
+            groupId: target.groupId,
+          },
+          { store, processManager, broadcastEvent }
+        );
+        createdCompanions = batch.servers.filter((s) => batch.createdIds.includes(s.id));
+      }
+    }
+    const servers = processManager.listServers();
+    res.json({ ok: true, createdDirs, createdCompanions, servers, groups: store.listGroups() });
+  });
+
+  app.post('/api/partitions/auto-isolate', (req, res) => {
+    const body = (req.body || {}) as {
+      groupId?: string | null;
+      redis?: boolean;
+      database?: boolean;
+      databaseEngine?: DatabasePartitionEngine;
+      qdrant?: boolean;
+    };
+    const all = store.listServerConfigs();
+    const targetIds = new Set(
+      body.groupId
+        ? all.filter((s) => s.groupId === body.groupId).map((s) => s.id)
+        : all.map((s) => s.id)
+    );
+    const virtual = all
+      .filter((s) => !targetIds.has(s.id))
+      .map((s) => ({ id: s.id, name: s.name, port: s.port, partitions: s.partitions }));
+    const now = new Date().toISOString();
+    let updatedCount = 0;
+
+    for (const s of all) {
+      if (!targetIds.has(s.id)) continue;
+      // Avoid attaching app-level partitions to pure infra companion daemons
+      if (s.runtime === 'redis' || s.runtime === 'qdrant' || s.runtime === 'postgres' || s.runtime === 'mysql' || s.runtime === 'mongodb') {
+        virtual.push({ id: s.id, name: s.name, port: s.port, partitions: s.partitions });
+        continue;
+      }
+      const nextPartitions = allocateServerPartitions(s.name, virtual, {
+        serverId: s.id,
+        redis: body.redis ?? s.partitions?.redis?.enabled ?? true,
+        database: body.database ?? s.partitions?.database?.enabled ?? true,
+        databaseEngine: body.databaseEngine || s.partitions?.database?.engine || 'sqlite',
+        qdrant: body.qdrant ?? s.partitions?.qdrant?.enabled ?? true,
+        existing: s.partitions,
+      });
+      store.upsertServerConfig({ ...s, partitions: nextPartitions, updatedAt: now });
+      for (const relDir of getRequiredPartitionDirs({ id: s.id, name: s.name, partitions: nextPartitions })) {
+        try {
+          const absDir = resolveSafeWorkspacePath(relDir);
+          if (!fs.existsSync(absDir)) fs.mkdirSync(absDir, { recursive: true });
+        } catch {
+          // ignore
+        }
+      }
+      virtual.push({ id: s.id, name: s.name, port: s.port, partitions: nextPartitions });
+      updatedCount += 1;
+    }
+
+    const servers = processManager.listServers();
+    broadcastEvent('servers', servers);
+    res.json({
+      ok: true,
+      updatedCount,
+      servers,
+      collisions: detectPartitionCollisions(servers),
+    });
   });
 
   app.delete('/api/servers/:id', async (req, res) => {
-    await processManager.deleteServer(req.params.id);
-    const servers = processManager.listServers();
-    broadcastEvent('servers', servers);
-    res.json({ ok: true, servers });
+    try {
+      await processManager.deleteServer(req.params.id);
+      const servers = processManager.listServers();
+      broadcastEvent('servers', servers);
+      res.json({ ok: true, servers });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete server.' });
+    }
   });
 
   app.post('/api/servers/:id/start', (req, res) => {
@@ -557,21 +841,29 @@ async function bootstrap() {
   });
 
   app.post('/api/servers/:id/stop', async (req, res) => {
-    const result = await processManager.stopServer(req.params.id);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
+    try {
+      const result = await processManager.stopServer(req.params.id);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, servers: processManager.listServers() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to stop server.' });
     }
-    res.json({ ok: true, servers: processManager.listServers() });
   });
 
   app.post('/api/servers/:id/restart', async (req, res) => {
-    const result = await processManager.restartServer(req.params.id);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
+    try {
+      const result = await processManager.restartServer(req.params.id);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, servers: processManager.listServers() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to restart server.' });
     }
-    res.json({ ok: true, servers: processManager.listServers() });
   });
 
   app.post('/api/servers/:id/force-stop', (req, res) => {
@@ -584,18 +876,26 @@ async function bootstrap() {
   });
 
   app.post('/api/servers/:id/health', async (req, res) => {
-    const result = await processManager.checkServerHealth(req.params.id);
-    if (!result.ok) {
-      res.status(404).json({ error: result.detail });
-      return;
+    try {
+      const result = await processManager.checkServerHealth(req.params.id);
+      if (!result.ok) {
+        res.status(404).json({ error: result.detail });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Health check failed.' });
     }
-    res.json(result);
   });
 
   app.get('/api/runtimes', async (req, res) => {
-    const force = req.query.refresh === '1';
-    const runtimes = await detectInstalledRuntimes(force);
-    res.json({ runtimes });
+    try {
+      const force = req.query.refresh === '1';
+      const runtimes = await detectInstalledRuntimes(force);
+      res.json({ runtimes });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Runtime detection failed.' });
+    }
   });
 
   app.get('/api/ai/ollama/status', async (_req, res) => {
@@ -1236,22 +1536,34 @@ async function bootstrap() {
       res.status(400).json({ error: 'Group name is required.' });
       return;
     }
+    const id = body.id || crypto.randomUUID();
+    const existing = store.listGroups().find((g) => g.id === id);
+    const serverIds = Array.isArray(body.serverIds) ? Array.from(new Set(body.serverIds.map(String))) : [];
     const group: ServerGroup = {
-      id: body.id || crypto.randomUUID(),
+      id,
       name,
-      description: String(body.description || '').trim(),
-      rootPath: String(body.rootPath || '.').trim() || '.',
-      serverIds: Array.isArray(body.serverIds) ? body.serverIds : [],
-      dependencies: Array.isArray(body.dependencies) ? body.dependencies : [],
-      createdAt: body.createdAt || new Date().toISOString(),
+      description: String(body.description ?? existing?.description ?? '').trim(),
+      rootPath: String(body.rootPath ?? existing?.rootPath ?? '.').trim() || '.',
+      serverIds,
+      dependencies: Array.isArray(body.dependencies) ? body.dependencies : (existing?.dependencies ?? []),
+      createdAt: existing?.createdAt || body.createdAt || new Date().toISOString(),
     };
     store.upsertGroup(group);
-    res.status(201).json({ group, groups: store.listGroups() });
+    store.syncServerGroupMemberships(group.id, serverIds);
+    const groups = store.listGroups();
+    const servers = processManager.listServers();
+    broadcastEvent('groups', groups);
+    broadcastEvent('servers', servers);
+    res.status(existing ? 200 : 201).json({ group, groups, servers });
   });
 
   app.delete('/api/groups/:id', (req, res) => {
     store.deleteGroup(req.params.id);
-    res.json({ ok: true, groups: store.listGroups() });
+    const groups = store.listGroups();
+    const servers = processManager.listServers();
+    broadcastEvent('groups', groups);
+    broadcastEvent('servers', servers);
+    res.json({ ok: true, groups, servers });
   });
 
   app.post('/api/groups/:id/action', async (req, res) => {
@@ -1260,7 +1572,11 @@ async function bootstrap() {
       res.status(404).json({ error: 'Group not found.' });
       return;
     }
-    const action = req.body?.action as 'start' | 'stop' | 'restart';
+    const action = String(req.body?.action || '');
+    if (action !== 'start' && action !== 'stop' && action !== 'restart') {
+      res.status(400).json({ error: 'Invalid action. Must be start, stop, or restart.' });
+      return;
+    }
     const rawMembers = processManager
       .listServers()
       .filter((s) => s.groupId === group.id || group.serverIds.includes(s.id));
@@ -1270,12 +1586,31 @@ async function bootstrap() {
       ? orderServersByDependencies(rawMembers, group.dependencies, action === 'stop')
       : rawMembers;
 
+    const results: Array<{ serverId: string; name: string; ok: boolean; error?: string }> = [];
     for (const s of members) {
-      if (action === 'start') processManager.startServer(s.id);
-      else if (action === 'stop') await processManager.stopServer(s.id);
-      else if (action === 'restart') await processManager.restartServer(s.id);
+      try {
+        if (action === 'start') {
+          const r = processManager.startServer(s.id);
+          results.push({ serverId: s.id, name: s.name, ok: r.ok, error: r.error });
+        } else if (action === 'stop') {
+          const r = await processManager.stopServer(s.id);
+          results.push({ serverId: s.id, name: s.name, ok: r.ok, error: r.error });
+        } else {
+          const r = await processManager.restartServer(s.id);
+          results.push({ serverId: s.id, name: s.name, ok: r.ok, error: r.error });
+        }
+      } catch (err) {
+        results.push({
+          serverId: s.id,
+          name: s.name,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Group action failed',
+        });
+      }
     }
-    res.json({ ok: true, servers: processManager.listServers() });
+    const servers = processManager.listServers();
+    broadcastEvent('servers', servers);
+    res.json({ ok: results.every((r) => r.ok), results, servers });
   });
 
   // Logs
@@ -1427,50 +1762,58 @@ async function bootstrap() {
   });
 
   app.post('/api/remotes', async (req, res) => {
-    const body = req.body as Partial<RemoteServer>;
-    const name = String(body.name || '').trim();
-    const host = String(body.host || '').trim();
-    const port = Number(body.port) || 22;
-    const valid = validateRemoteHost(host, port);
-    if (!name || !valid.ok) {
-      res.status(400).json({ error: !name ? 'Remote name is required.' : valid.error });
-      return;
-    }
+    try {
+      const body = req.body as Partial<RemoteServer>;
+      const name = String(body.name || '').trim();
+      const host = String(body.host || '').trim();
+      const port = Number(body.port) || 22;
+      const valid = validateRemoteHost(host, port);
+      if (!name || !valid.ok) {
+        res.status(400).json({ error: !name ? 'Remote name is required.' : valid.error });
+        return;
+      }
 
-    const probe = await probeRemoteTcp(host, port, store.getSettings().remoteAccess.timeoutMs);
-    const remote: RemoteServer = {
-      id: body.id || crypto.randomUUID(),
-      name,
-      host,
-      port,
-      username: String(body.username || store.getSettings().remoteAccess.defaultUser).trim(),
-      keyPath: String(body.keyPath || store.getSettings().remoteAccess.defaultKeyPath).trim(),
-      osLabel: String(body.osLabel || 'Linux').trim(),
-      status: probe.status,
-      latencyMs: probe.latencyMs,
-      lastCheckedAt: new Date().toISOString(),
-      tags: Array.isArray(body.tags) ? body.tags : [],
-      notes: String(body.notes || ''),
-    };
-    store.upsertRemote(remote);
-    res.status(201).json({ remote, remotes: store.listRemotes() });
+      const probe = await probeRemoteTcp(host, port, store.getSettings().remoteAccess.timeoutMs);
+      const remote: RemoteServer = {
+        id: body.id || crypto.randomUUID(),
+        name,
+        host,
+        port,
+        username: String(body.username || store.getSettings().remoteAccess.defaultUser).trim(),
+        keyPath: String(body.keyPath || store.getSettings().remoteAccess.defaultKeyPath).trim(),
+        osLabel: String(body.osLabel || 'Linux').trim(),
+        status: probe.status,
+        latencyMs: probe.latencyMs,
+        lastCheckedAt: new Date().toISOString(),
+        tags: Array.isArray(body.tags) ? body.tags : [],
+        notes: String(body.notes || ''),
+      };
+      store.upsertRemote(remote);
+      res.status(201).json({ remote, remotes: store.listRemotes() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save remote server.' });
+    }
   });
 
   app.post('/api/remotes/:id/probe', async (req, res) => {
-    const remote = store.listRemotes().find((r) => r.id === req.params.id);
-    if (!remote) {
-      res.status(404).json({ error: 'Remote server not found.' });
-      return;
+    try {
+      const remote = store.listRemotes().find((r) => r.id === req.params.id);
+      if (!remote) {
+        res.status(404).json({ error: 'Remote server not found.' });
+        return;
+      }
+      const probe = await probeRemoteTcp(remote.host, remote.port, store.getSettings().remoteAccess.timeoutMs);
+      const updated: RemoteServer = {
+        ...remote,
+        status: probe.status,
+        latencyMs: probe.latencyMs,
+        lastCheckedAt: new Date().toISOString(),
+      };
+      store.upsertRemote(updated);
+      res.json({ remote: updated, error: probe.error, remotes: store.listRemotes() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to probe remote server.' });
     }
-    const probe = await probeRemoteTcp(remote.host, remote.port, store.getSettings().remoteAccess.timeoutMs);
-    const updated: RemoteServer = {
-      ...remote,
-      status: probe.status,
-      latencyMs: probe.latencyMs,
-      lastCheckedAt: new Date().toISOString(),
-    };
-    store.upsertRemote(updated);
-    res.json({ remote: updated, error: probe.error, remotes: store.listRemotes() });
   });
 
   app.delete('/api/remotes/:id', (req, res) => {
@@ -1848,36 +2191,44 @@ async function bootstrap() {
 
   app.post('/api/mcp', async (req, res) => {
     if (!authorizeMcpRequest(req, res)) return;
-    const clientHeader = typeof req.headers['x-mcp-client'] === 'string'
-      ? req.headers['x-mcp-client']
-      : (typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 48) : 'MCP Client');
+    try {
+      const clientHeader = typeof req.headers['x-mcp-client'] === 'string'
+        ? req.headers['x-mcp-client']
+        : (typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 48) : 'MCP Client');
 
-    const body = req.body;
-    if (Array.isArray(body)) {
-      const results: Record<string, unknown>[] = [];
-      for (const item of body) {
-        const out = await handleMcpJsonRpc(item, mcpDeps, clientHeader);
-        if (out) results.push(out);
+      const body = req.body;
+      if (Array.isArray(body)) {
+        const results: Record<string, unknown>[] = [];
+        for (const item of body) {
+          const out = await handleMcpJsonRpc(item, mcpDeps, clientHeader);
+          if (out) results.push(out);
+        }
+        if (results.length === 0) {
+          res.status(202).end();
+          return;
+        }
+        res.json(results);
+        return;
       }
-      if (results.length === 0) {
+
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request' } });
+        return;
+      }
+
+      const result = await handleMcpJsonRpc(body, mcpDeps, clientHeader);
+      if (!result) {
         res.status(202).end();
         return;
       }
-      res.json(results);
-      return;
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32603, message: err instanceof Error ? err.message : 'Internal MCP error' },
+      });
     }
-
-    if (!body || typeof body !== 'object') {
-      res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request' } });
-      return;
-    }
-
-    const result = await handleMcpJsonRpc(body, mcpDeps, clientHeader);
-    if (!result) {
-      res.status(202).end();
-      return;
-    }
-    res.json(result);
   });
 
   app.get('/api/mcp/sse', (req, res) => {
@@ -1890,6 +2241,11 @@ async function bootstrap() {
     mcpSseSessions.set(sessionId, res);
     res.write(`event: endpoint\ndata: /api/mcp/messages?sessionId=${sessionId}\n\n`);
     const keepAlive = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        clearInterval(keepAlive);
+        mcpSseSessions.delete(sessionId);
+        return;
+      }
       res.write(': ping\n\n');
     }, 20000);
     req.on('close', () => {
@@ -1900,17 +2256,22 @@ async function bootstrap() {
 
   app.post('/api/mcp/messages', async (req, res) => {
     if (!authorizeMcpRequest(req, res)) return;
-    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
-    const sseRes = mcpSseSessions.get(sessionId);
-    if (!sseRes) {
-      res.status(404).json({ error: 'MCP SSE session not found or closed.' });
-      return;
+    try {
+      const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+      const sseRes = mcpSseSessions.get(sessionId);
+      if (!sseRes || sseRes.writableEnded || sseRes.destroyed) {
+        mcpSseSessions.delete(sessionId);
+        res.status(404).json({ error: 'MCP SSE session not found or closed.' });
+        return;
+      }
+      const result = await handleMcpJsonRpc(req.body || {}, mcpDeps, 'MCP SSE Client');
+      if (result && !sseRes.writableEnded && !sseRes.destroyed) {
+        sseRes.write(`event: message\ndata: ${JSON.stringify(result)}\n\n`);
+      }
+      res.status(202).json({ accepted: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to handle MCP SSE message.' });
     }
-    const result = await handleMcpJsonRpc(req.body || {}, mcpDeps, 'MCP SSE Client');
-    if (result) {
-      sseRes.write(`event: message\ndata: ${JSON.stringify(result)}\n\n`);
-    }
-    res.status(202).json({ accepted: true });
   });
 
   app.get('/api/mcp/info', (_req, res) => {
@@ -1959,6 +2320,121 @@ async function bootstrap() {
     res.json({ ok: true, logs: [] });
   });
 
+  app.post('/api/mcp/diagnose', async (_req, res) => {
+    const started = Date.now();
+    const cfg = store.getMcpConfig();
+    const meta = getMcpCapabilitiesMeta();
+    const checks: Array<{ id: string; label: string; ok: boolean; detail: string }> = [];
+
+    checks.push({
+      id: 'gateway-enabled',
+      label: 'MCP Gateway Enabled',
+      ok: cfg.enabled,
+      detail: cfg.enabled ? 'Accepting HTTP JSON-RPC & SSE requests.' : 'MCP gateway is disabled in settings.',
+    });
+
+    checks.push({
+      id: 'bearer-auth',
+      label: 'Bearer Auth Token',
+      ok: !cfg.requireAuth || Boolean(cfg.token && cfg.token.length >= 16),
+      detail: cfg.requireAuth
+        ? verifyMcpBearerToken(`Bearer ${cfg.token}`, cfg.token) && !verifyMcpBearerToken('Bearer invalid', cfg.token)
+          ? 'Constant-time Bearer token validation passed.'
+          : 'Token verification check failed.'
+        : 'Auth is disabled (open local access).',
+    });
+
+    const initResp = await handleMcpJsonRpc(
+      { jsonrpc: '2.0', id: 'diag-init', method: 'initialize', params: { protocolVersion: '2025-03-26', clientInfo: { name: 'SelfDiag', version: '1.0' } } },
+      mcpDeps,
+      'MCP Self-Diagnose'
+    );
+    checks.push({
+      id: 'jsonrpc-init',
+      label: 'JSON-RPC Initialize & Ping',
+      ok: Boolean(initResp && !initResp.error && (initResp.result as { serverInfo?: unknown })?.serverInfo),
+      detail: initResp && !initResp.error ? 'Protocol handshake responded with capabilities.' : 'Handshake failed.',
+    });
+
+    const listResp = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'diag-tools', method: 'tools/list' }, mcpDeps, 'MCP Self-Diagnose');
+    const listedTools = ((listResp?.result as { tools?: unknown[] } | undefined)?.tools || []).length;
+    checks.push({
+      id: 'tools-registry',
+      label: 'Tool Registry',
+      ok: meta.tools.length > 0 && !listResp?.error,
+      detail: `${listedTools} of ${meta.tools.length} tools exposed under current permissions.`,
+    });
+
+    let resourceOk = 0;
+    const resourceErrors: string[] = [];
+    for (const r of meta.resources) {
+      const rr = await handleMcpJsonRpc(
+        { jsonrpc: '2.0', id: `diag-res-${r.uri}`, method: 'resources/read', params: { uri: r.uri } },
+        mcpDeps,
+        'MCP Self-Diagnose'
+      );
+      if (rr && !rr.error) resourceOk += 1;
+      else resourceErrors.push(r.uri);
+    }
+    checks.push({
+      id: 'resources-read',
+      label: 'Resources Read Check',
+      ok: resourceOk === meta.resources.length,
+      detail: resourceOk === meta.resources.length
+        ? `All ${resourceOk} resources readable.`
+        : `Failed resources: ${resourceErrors.join(', ')}`,
+    });
+
+    let promptOk = 0;
+    for (const p of meta.prompts) {
+      const pr = await handleMcpJsonRpc(
+        { jsonrpc: '2.0', id: `diag-prm-${p.name}`, method: 'prompts/get', params: { name: p.name, arguments: {} } },
+        mcpDeps,
+        'MCP Self-Diagnose'
+      );
+      if (pr && !pr.error) promptOk += 1;
+    }
+    checks.push({
+      id: 'prompts-get',
+      label: 'Prompt Templates',
+      ok: promptOk === meta.prompts.length,
+      detail: `${promptOk}/${meta.prompts.length} prompts resolved cleanly.`,
+    });
+
+    const servers = processManager.listServers();
+    const collisions = detectPartitionCollisions(servers);
+    checks.push({
+      id: 'partitions-isolation',
+      label: 'Service Partition Isolation',
+      ok: collisions.length === 0,
+      detail: collisions.length === 0
+        ? `Zero Redis/DB/Qdrant partition collisions across ${servers.length} server(s).`
+        : `${collisions.length} shared partition collision(s) detected.`,
+    });
+
+    const groups = store.listGroups();
+    const staleRefs = groups.reduce(
+      (acc, g) => acc + g.serverIds.filter((id) => !servers.some((s) => s.id === id)).length,
+      0
+    );
+    checks.push({
+      id: 'groups-integrity',
+      label: 'Group Membership Integrity',
+      ok: staleRefs === 0,
+      detail: staleRefs === 0
+        ? `${groups.length} group(s) synced with server registry.`
+        : `${staleRefs} stale server reference(s) in groups.`,
+    });
+
+    res.json({
+      ok: checks.every((c) => c.ok),
+      durationMs: Date.now() - started,
+      sseSessions: mcpSseSessions.size,
+      checks,
+      logs: store.listMcpLogs(100),
+    });
+  });
+
   // Measured Runtime & RustJX / Tauri Hybrid Architecture Diagnostics
   type ToolchainProbe = { id: string; available: boolean; version: string | null };
   let cachedToolchains: ToolchainProbe[] | null = null;
@@ -1989,40 +2465,44 @@ async function bootstrap() {
   }
 
   app.get('/api/runtime/architecture', async (req, res) => {
-    const force = req.query.refresh === '1';
-    const toolchains = await probeToolchains(force);
-    const mem = process.memoryUsage();
-    const storageStats = store.getStorageStats();
-    const rustjxReady =
-      fs.existsSync(path.resolve(process.cwd(), 'rustjx/Cargo.toml')) &&
-      fs.existsSync(path.resolve(process.cwd(), 'rustjx/src/main.rs'));
-    const tauriReady =
-      fs.existsSync(path.resolve(process.cwd(), 'src-tauri/Cargo.toml')) &&
-      fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/lib.rs'));
+    try {
+      const force = req.query.refresh === '1';
+      const toolchains = await probeToolchains(force);
+      const mem = process.memoryUsage();
+      const storageStats = store.getStorageStats();
+      const rustjxReady =
+        fs.existsSync(path.resolve(process.cwd(), 'rustjx/Cargo.toml')) &&
+        fs.existsSync(path.resolve(process.cwd(), 'rustjx/src/main.rs'));
+      const tauriReady =
+        fs.existsSync(path.resolve(process.cwd(), 'src-tauri/Cargo.toml')) &&
+        fs.existsSync(path.resolve(process.cwd(), 'src-tauri/src/lib.rs'));
 
-    res.json({
-      activeRuntime: 'node-express-vite',
-      nodeVersion: process.version,
-      startupMs,
-      uptimeSeconds: Math.round(process.uptime()),
-      memoryRssMb: Number((mem.rss / 1048576).toFixed(1)),
-      heapUsedMb: Number((mem.heapUsed / 1048576).toFixed(1)),
-      sseClients: sseClients.size,
-      sqlitePath: storageStats.dbPath,
-      sqliteSizeBytes: storageStats.dbSizeBytes,
-      toolchains,
-      scaffolds: {
-        rustjx: {
-          present: rustjxReady,
-          engines: ['v8', 'boa'],
-          staticRoutes: ['/about'],
+      res.json({
+        activeRuntime: 'node-express-vite',
+        nodeVersion: process.version,
+        startupMs,
+        uptimeSeconds: Math.round(process.uptime()),
+        memoryRssMb: Number((mem.rss / 1048576).toFixed(1)),
+        heapUsedMb: Number((mem.heapUsed / 1048576).toFixed(1)),
+        sseClients: sseClients.size,
+        sqlitePath: storageStats.dbPath,
+        sqliteSizeBytes: storageStats.dbSizeBytes,
+        toolchains,
+        scaffolds: {
+          rustjx: {
+            present: rustjxReady,
+            engines: ['v8', 'boa'],
+            staticRoutes: ['/about'],
+          },
+          tauri: {
+            present: tauriReady,
+            version: 'v2',
+          },
         },
-        tauri: {
-          present: tauriReady,
-          version: 'v2',
-        },
-      },
-    });
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to inspect runtime architecture.' });
+    }
   });
 
   // Frontend middleware / static production serve (skipped when launched as Tauri sidecar unless dist exists)

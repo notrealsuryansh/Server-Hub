@@ -6,6 +6,41 @@
       "skillPath": "SKILL.md",
       "source": "dickwu/apple-design-skill",
       "sourceType": "github"
+    },
+    "gsd-debug": {
+      "commit": "f42dd5f1c71c83bc920c39b214c6d7dc23dfb1a4",
+      "computedHash": "c29ff9903162de7828b47a99a42d7f02e1ca375a7bd78e51795f725461eacf9e",
+      "skillPath": "skills/gsd-debug/SKILL.md",
+      "source": "open-gsd/gsd-core",
+      "sourceType": "github"
+    },
+    "gsd-health": {
+      "commit": "f42dd5f1c71c83bc920c39b214c6d7dc23dfb1a4",
+      "computedHash": "f3b97c3bb2484e6d4db0e9e15e39bdfccabfbe288d8574f2dee6bed9d7003e03",
+      "skillPath": "skills/gsd-health/SKILL.md",
+      "source": "open-gsd/gsd-core",
+      "sourceType": "github"
+    },
+    "gsd-forensics": {
+      "commit": "f42dd5f1c71c83bc920c39b214c6d7dc23dfb1a4",
+      "computedHash": "ac3f8a9d15f2d353fe6d57ce3822374e0b0aa2efebbbaa20bb677d88a1e90c99",
+      "skillPath": "skills/gsd-forensics/SKILL.md",
+      "source": "open-gsd/gsd-core",
+      "sourceType": "github"
+    },
+    "gsd-code-review": {
+      "commit": "f42dd5f1c71c83bc920c39b214c6d7dc23dfb1a4",
+      "computedHash": "68c44e69d27513622bcc1c25d9aed70eca7f7fc25179e16f925792861874dee7",
+      "skillPath": "skills/gsd-code-review/SKILL.md",
+      "source": "open-gsd/gsd-core",
+      "sourceType": "github"
+    },
+    "gsd-audit-fix": {
+      "commit": "f42dd5f1c71c83bc920c39b214c6d7dc23dfb1a4",
+      "computedHash": "c424d20c650a3de5581c7a7e2a8a44b7bf6d774e08b511b0b4ad619123a06245",
+      "skillPath": "skills/gsd-audit-fix/SKILL.md",
+      "source": "open-gsd/gsd-core",
+      "sourceType": "github"
     }
   },
   "version": 2

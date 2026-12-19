@@ -1,0 +1,33 @@
+<svg width="1600" height="980" viewBox="0 0 1600 980" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="160" y1="80" x2="1430" y2="900" gradientUnits="userSpaceOnUse"><stop stop-color="#14151B"/><stop offset=".52" stop-color="#07080B"/><stop offset="1" stop-color="#1D1017"/></linearGradient>
+    <linearGradient id="window" x1="260" y1="170" x2="1320" y2="820" gradientUnits="userSpaceOnUse"><stop stop-color="#292B35"/><stop offset="1" stop-color="#0B0C10"/></linearGradient>
+    <linearGradient id="panel" x1="650" y1="240" x2="1240" y2="720" gradientUnits="userSpaceOnUse"><stop stop-color="#1B1D25"/><stop offset="1" stop-color="#101116"/></linearGradient>
+    <linearGradient id="pink" x1="800" y1="300" x2="1120" y2="700" gradientUnits="userSpaceOnUse"><stop stop-color="#FF5C79"/><stop offset="1" stop-color="#D1193E"/></linearGradient>
+    <filter id="shadow" x="100" y="60" width="1400" height="900" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="32" stdDeviation="28" flood-color="#000" flood-opacity=".65"/></filter>
+    <filter id="glow" x="500" y="200" width="900" height="700" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="45"/></filter>
+    <pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse"><path d="M56 0H0V56" stroke="#FFF" stroke-opacity=".045"/></pattern>
+  </defs>
+  <rect width="1600" height="980" fill="url(#bg)"/>
+  <ellipse cx="1050" cy="720" rx="470" ry="190" fill="#FF2D55" fill-opacity=".18" filter="url(#glow)"/>
+  <path d="M0 740C320 620 470 840 810 744C1130 654 1330 660 1600 520V980H0V740Z" fill="url(#grid)"/>
+  <g transform="translate(180 108) rotate(-4 620 370)" filter="url(#shadow)">
+    <rect x="0" y="0" width="1240" height="730" rx="28" fill="url(#window)" stroke="#FFF" stroke-opacity=".28" stroke-width="2"/>
+    <rect x="0" y="0" width="1240" height="64" rx="28" fill="#22242D"/>
+    <path d="M0 38C0 17 17 0 38 0H1202C1223 0 1240 17 1240 38V64H0V38Z" fill="#2C2F3A" fill-opacity=".7"/>
+    <circle cx="32" cy="32" r="7" fill="#FF5F57"/><circle cx="56" cy="32" r="7" fill="#FEBC2E"/><circle cx="80" cy="32" r="7" fill="#28C840"/>
+    <text x="620" y="38" text-anchor="middle" fill="#B9BBC5" font-family="Arial, sans-serif" font-size="16">TUI  ·  Local Server Workspace</text>
+    <rect x="0" y="64" width="220" height="666" fill="#15171D"/>
+    <text x="26" y="104" fill="#8D909C" font-family="Arial, sans-serif" font-size="12" font-weight="700">WORKSPACE</text>
+    <rect x="16" y="120" width="188" height="38" rx="10" fill="#FF2D55" fill-opacity=".18" stroke="#FF2D55" stroke-opacity=".35"/>
+    <circle cx="37" cy="139" r="7" fill="#FF5C79"/><text x="57" y="144" fill="#FFF" font-family="Arial, sans-serif" font-size="15">Dashboard</text>
+    <g fill="#8D909C" font-family="Arial, sans-serif" font-size="15"><text x="57" y="195">Servers</text><text x="57" y="239">Groups</text><text x="57" y="283">Server Doctor</text><text x="57" y="350">Logs</text><text x="57" y="394">Metrics</text><text x="57" y="438">Processes</text><text x="57" y="505">Git Manager</text><text x="57" y="549">API Client</text><text x="57" y="593">Terminal</text></g>
+    <g fill="#FF5C79"><circle cx="37" cy="190" r="5"/><circle cx="37" cy="234" r="5"/><circle cx="37" cy="278" r="5"/><circle cx="37" cy="345" r="5"/><circle cx="37" cy="389" r="5"/><circle cx="37" cy="433" r="5"/><circle cx="37" cy="500" r="5"/><circle cx="37" cy="544" r="5"/><circle cx="37" cy="588" r="5"/></g>
+    <rect x="250" y="92" width="938" height="80" rx="16" fill="#17191F" stroke="#FFF" stroke-opacity=".08"/><text x="280" y="128" fill="#FFF" font-family="Arial, sans-serif" font-size="25" font-weight="700">Good evening, Surya</text><text x="280" y="151" fill="#9295A1" font-family="Arial, sans-serif" font-size="14">Your infrastructure at a glance.</text><rect x="1060" y="113" width="100" height="36" rx="18" fill="#FF2D55"/><text x="1110" y="136" text-anchor="middle" fill="#FFF" font-family="Arial, sans-serif" font-size="13" font-weight="700">+ Add server</text>
+    <g><rect x="250" y="196" width="218" height="112" rx="16" fill="#17191F" stroke="#FFF" stroke-opacity=".08"/><text x="274" y="227" fill="#9295A1" font-family="Arial, sans-serif" font-size="13">SERVERS ONLINE</text><text x="274" y="276" fill="#FFF" font-family="Arial, sans-serif" font-size="40" font-weight="700">12</text><text x="376" y="275" fill="#30D158" font-family="Arial, sans-serif" font-size="13">+2 today</text></g>
+    <g><rect x="486" y="196" width="218" height="112" rx="16" fill="#17191F" stroke="#FFF" stroke-opacity=".08"/><text x="510" y="227" fill="#9295A1" font-family="Arial, sans-serif" font-size="13">CPU LOAD</text><text x="510" y="276" fill="#FFF" font-family="Arial, sans-serif" font-size="40" font-weight="700">34%</text><text x="610" y="275" fill="#30D158" font-family="Arial, sans-serif" font-size="13">healthy</text></g>
+    <g><rect x="722" y="196" width="218" height="112" rx="16" fill="#17191F" stroke="#FFF" stroke-opacity=".08"/><text x="746" y="227" fill="#9295A1" font-family="Arial, sans-serif" font-size="13">ACTIVE ALERTS</text><text x="746" y="276" fill="#FFF" font-family="Arial, sans-serif" font-size="40" font-weight="700">03</text><text x="846" y="275" fill="#FFD60A" font-family="Arial, sans-serif" font-size="13">needs review</text></g>
+    <rect x="250" y="332" width="690" height="250" rx="16" fill="url(#panel)" stroke="#FFF" stroke-opacity=".08"/><text x="274" y="367" fill="#FFF" font-family="Arial, sans-serif" font-size="16" font-weight="700">Resource activity</text><text x="800" y="367" fill="#9295A1" font-family="Arial, sans-serif" font-size="13">Last 24 hours</text><path d="M275 525C345 490 380 520 438 468C493 419 531 495 585 445C633 402 694 464 742 415C802 354 845 436 915 374" stroke="url(#pink)" stroke-width="5" stroke-linecap="round" fill="none"/><path d="M275 525C345 490 380 520 438 468C493 419 531 495 585 445C633 402 694 464 742 415C802 354 845 436 915 374V550H275Z" fill="#FF2D55" fill-opacity=".1"/>
+    <rect x="958" y="332" width="230" height="250" rx="16" fill="#17191F" stroke="#FFF" stroke-opacity=".08"/><text x="982" y="367" fill="#FFF" font-family="Arial, sans-serif" font-size="16" font-weight="700">Server health</text><circle cx="1073" cy="452" r="57" stroke="#2A2D36" stroke-width="14"/><path d="M1073 395A57 57 0 1 1 1028 487" stroke="#30D158" stroke-width="14" stroke-linecap="round"/><text x="1073" y="460" text-anchor="middle" fill="#FFF" font-family="Arial, sans-serif" font-size="27" font-weight="700">92%</text><text x="1073" y="524" text-anchor="middle" fill="#9295A1" font-family="Arial, sans-serif" font-size="12">all systems nominal</text>
+  </g>
+</svg>

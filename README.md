@@ -87,6 +87,24 @@ The frontend build queries the public GitHub Releases API for the latest `notrea
 
 TUI is actively evolving. The current focus is a reliable local server workspace with a polished desktop shell, strong diagnostics, and practical developer tooling.
 
+## Software updates and release signing
+
+Settings → About includes **Check for Updates** and a **Download & Install** link backed by the public GitHub Releases API. The `/api/updates/check` endpoint is intentionally crash-safe: if GitHub is unavailable, or if a build is unsigned, the app reports the fallback state instead of attempting a native updater operation.
+
+To enable signed Tauri updater artifacts in GitHub Actions, generate the signing key once on the maintainer machine:
+
+```bash
+npx tauri signer generate -w ~/.tauri/serverhub.key
+```
+
+Add these repository secrets under GitHub → Settings → Secrets and variables → Actions:
+
+- `TAURI_SIGNING_PRIVATE_KEY` — contents of `~/.tauri/serverhub.key`
+- `TAURI_SIGNING_PUBLIC_KEY` — contents of `~/.tauri/serverhub.key.pub`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — optional password used during key generation
+
+Never commit the private key. End users do not need to generate keys or configure secrets; only the repository maintainer does this once.
+
 ## License
 
 See the repository for licensing details.

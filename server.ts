@@ -170,6 +170,39 @@ async function bootstrap() {
     });
   });
 
+  app.get('/api/updates/check', async (_req, res) => {
+    try {
+      const response = await fetch('https://api.github.com/repos/notrealsuryansh/Server-Hub/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ServerHub-updater' },
+      });
+      if (!response.ok) {
+        res.status(response.status).json({ available: false, error: `GitHub Releases responded ${response.status}` });
+        return;
+      }
+      const release = (await response.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        name?: string;
+        published_at?: string;
+        body?: string;
+        assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+      };
+      const version = (release.tag_name || '').replace(/^v/, '');
+      res.json({
+        available: Boolean(version && version !== process.env.APP_VERSION),
+        version,
+        currentVersion: process.env.APP_VERSION || 'unknown',
+        releaseUrl: release.html_url || 'https://github.com/notrealsuryansh/Server-Hub/releases/latest',
+        title: release.name || release.tag_name || 'Latest ServerHub release',
+        publishedAt: release.published_at || null,
+        notes: release.body || '',
+        assets: (release.assets || []).map(({ name, browser_download_url, size }) => ({ name, url: browser_download_url, size })),
+      });
+    } catch (error) {
+      res.json({ available: false, error: error instanceof Error ? error.message : 'Unable to check GitHub Releases' });
+    }
+  });
+
   const store = new LocalStore();
   const processManager = new ProcessManager(store);
   const terminalService = new TerminalService();

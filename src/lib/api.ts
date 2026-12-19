@@ -55,6 +55,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  checkForUpdates: () =>
+    request<{
+      available: boolean;
+      version?: string;
+      currentVersion?: string;
+      releaseUrl?: string;
+      title?: string;
+      publishedAt?: string | null;
+      notes?: string;
+      error?: string;
+      assets?: Array<{ name: string; url: string; size: number }>;
+    }>('/api/updates/check'),
   getMetrics: () => request<{ current: HostMetricsSnapshot }>('/api/metrics'),
   getMetricsHistory: (minutes = 60) =>
     request<{

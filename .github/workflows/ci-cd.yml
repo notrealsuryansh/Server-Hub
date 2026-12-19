@@ -246,7 +246,26 @@ jobs:
             -name '*.AppImage' -o \
             -name '*.app.tar.gz' -o \
             -name '*.sig' \
-          \) -exec cp -v {} release-assets/ \;
+          \) | while IFS= read -r file; do
+            base="$(basename "$file")"
+            case "$file" in
+              *serverhub-aarch64-apple-darwin*)
+                if [[ "$base" == *.app.tar.gz ]] && [[ ! "$base" =~ (aarch64|arm64) ]]; then
+                  base="${base%.app.tar.gz}_aarch64.app.tar.gz"
+                elif [[ "$base" == *.app.tar.gz.sig ]] && [[ ! "$base" =~ (aarch64|arm64) ]]; then
+                  base="${base%.app.tar.gz.sig}_aarch64.app.tar.gz.sig"
+                fi
+                ;;
+              *serverhub-x86_64-apple-darwin*)
+                if [[ "$base" == *.app.tar.gz ]] && [[ ! "$base" =~ (x86_64|x64|amd64) ]]; then
+                  base="${base%.app.tar.gz}_x64.app.tar.gz"
+                elif [[ "$base" == *.app.tar.gz.sig ]] && [[ ! "$base" =~ (x86_64|x64|amd64) ]]; then
+                  base="${base%.app.tar.gz.sig}_x64.app.tar.gz.sig"
+                fi
+                ;;
+            esac
+            cp -v "$file" "release-assets/$base"
+          done
 
           if [ -z "$(ls -A release-assets)" ]; then
             echo "No installer files found to publish."
@@ -259,7 +278,7 @@ jobs:
             --version "$APP_VERSION" \
             --repo "${{ github.repository }}"
 
-          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          (cd release-assets && sha256sum * > /tmp/SHA256SUMS.txt && mv /tmp/SHA256SUMS.txt SHA256SUMS.txt)
           ls -lh release-assets
 
       - name: Publish GitHub Release

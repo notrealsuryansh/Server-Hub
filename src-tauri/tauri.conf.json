@@ -42,12 +42,5 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/notrealsuryansh/Server-Hub/releases/latest/download/latest.json"
-      ]
-    }
   }
 }

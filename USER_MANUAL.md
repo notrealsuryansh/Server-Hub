@@ -152,3 +152,6 @@ Open **Settings → Appearance** to customize:
 - **`sqlite` error when starting locally:** Ensure Node.js `v22.5+` is active (`node -v`).
 - **Docker build fails on corporate network or cached layer:** Run `docker build --no-cache -t serverhub:latest .`.
 - **Database reset:** Stop the app/container and remove `/app/data/serverhub.db` (or `data/serverhub.db` locally).
+# Release versions and cloud configuration
+
+TUI embeds its release version at build time. The build first checks the latest public GitHub release for `notrealsuryansh/TUI`, removes a leading `v` from the release tag, and falls back to the version in `package.json` when GitHub is unavailable or has no release. TUI does not contact GitHub at runtime and does not require cloud-AI credentials. Ollama remains a local runtime integration.

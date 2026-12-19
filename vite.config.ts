@@ -3,9 +3,16 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import { readFile } from 'node:fs/promises';
+import { resolveReleaseVersion } from './scripts/release-version.mjs';
 
-export default defineConfig(() => {
+export default defineConfig(async () => {
+  const packageJson = JSON.parse(await readFile(path.resolve(__dirname, 'package.json'), 'utf8'));
+  // The resolver is JavaScript so its structural options are broader than TypeScript infers.
+  // @ts-expect-error packageJson is an intentional resolver input.
+  const appVersion = await resolveReleaseVersion({ packageJson });
   return {
+    define: { __APP_VERSION__: JSON.stringify(appVersion) },
     plugins: [
       react(),
       tailwindcss(),
@@ -34,10 +41,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

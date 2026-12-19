@@ -355,7 +355,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </span>
             {!collapsed && (
               <span className="text-[15px] font-bold tracking-tight text-primary truncate">
-                ServerHub
+                TUI
               </span>
             )}
           </button>

@@ -2,5 +2,5 @@
   "name": "ServerHub",
   "description": "Universal local-first server manager with live host telemetry, process orchestration, log streaming, workspace file explorer, terminal, and system diagnostics.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

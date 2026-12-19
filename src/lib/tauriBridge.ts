@@ -164,7 +164,7 @@ export async function getDesktopBridgeInfo(): Promise<TauriRuntimeInfo> {
     isTauri: false,
     os,
     arch: typeof navigator !== 'undefined' ? navigator.platform || 'web' : 'web',
-    appVersion: '1.0.0-web',
+    appVersion: __APP_VERSION__,
     windowLabel: 'browser-tab',
     ipcAvailable: false,
     nativeGlassSupported: false,

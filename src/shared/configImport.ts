@@ -33,7 +33,12 @@ export interface ParsedConfigResult {
 }
 
 export function inferRuntimeFromCommand(cmd: string, fallback: ServerRuntime = 'custom'): ServerRuntime {
-  const lower = cmd.toLowerCase();
+  // Drop CLI flags (e.g. esbuild's --bundle, --platform=node) before matching so flag
+  // names are not mistaken for runtime binaries.
+  const lower = cmd
+    .replace(/(^|\s)--?[^\s]+/g, '$1')
+    .trim()
+    .toLowerCase();
   if (/\b(postgres|postgresql|pg_ctl)\b/.test(lower)) return 'postgres';
   if (/\b(mysql|mysqld|mariadb)\b/.test(lower)) return 'mysql';
   if (/\b(mongodb|mongod|mongo)\b/.test(lower)) return 'mongodb';

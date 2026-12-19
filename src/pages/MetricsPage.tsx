@@ -79,7 +79,11 @@ export function MetricsPage() {
               {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
             </div>
             <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
-              {metrics ? `Load avg: ${metrics.loadAvg.join(' / ')}` : '—'}
+              {metrics
+                ? metrics.loadAvg
+                  ? `Load avg: ${metrics.loadAvg.join(' / ')}`
+                  : 'Load avg: not available on Windows'
+                : '—'}
             </div>
           </div>
 

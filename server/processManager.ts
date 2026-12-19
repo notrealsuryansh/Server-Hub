@@ -18,6 +18,10 @@ import { getRepoHeadQuick } from './gitService';
 import type { LocalStore } from './store';
 import { buildPartitionEnvVars, getRequiredPartitionDirs } from '../src/shared/partitions';
 
+// Matches CSI, OSC and other ANSI escape sequences emitted by colored CLI output.
+const ANSI_ESCAPE_RE =
+  /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
+
 export function orderServersByDependencies(
   members: ManagedServer[],
   dependencies: ServerDependency[],
@@ -171,13 +175,13 @@ export class ProcessManager {
   }
 
   private redactMessage(message: string): string {
+    let out = message.replace(ANSI_ESCAPE_RE, '');
     const settings = this.store.getSettings();
-    if (!settings.logs.redactSecrets) return message;
+    if (!settings.logs.redactSecrets) return out;
     const secrets = this.store
       .listEnvVars()
       .filter((v) => v.isSecret && v.value && v.value.length >= 4)
       .map((v) => v.value);
-    let out = message;
     for (const secret of secrets) {
       out = out.split(secret).join('••••••••');
     }

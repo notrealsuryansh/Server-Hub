@@ -181,7 +181,7 @@ export interface HostMetricsSnapshot {
   diskUsedGb: number;
   diskTotalGb: number;
   diskPercent: number;
-  loadAvg: [number, number, number];
+  loadAvg: [number, number, number] | null;
   uptimeSeconds: number;
   networkRxKbps: number;
   networkTxKbps: number;

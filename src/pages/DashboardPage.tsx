@@ -185,7 +185,9 @@ export function DashboardPage() {
             </div>
             <div className="text-[12px] text-muted mt-1 font-mono tabular-nums">
               {metrics
-                ? `${metrics.cpuCores} cores, load ${metrics.loadAvg[0].toFixed(2)}`
+                ? metrics.loadAvg
+                  ? `${metrics.cpuCores} cores, load ${metrics.loadAvg[0].toFixed(2)}`
+                  : `${metrics.cpuCores} cores`
                 : 'Sampling CPU...'}
             </div>
           </div>

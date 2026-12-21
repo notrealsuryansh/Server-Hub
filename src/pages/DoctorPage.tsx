@@ -144,9 +144,9 @@ export function DoctorPage() {
 
       {/* KPI Row */}
       {scanning && !report ? (
-        <StatCardsSkeleton count={5} columnsClassName="grid-cols-2 lg:grid-cols-5" />
+        <StatCardsSkeleton count={5} columnsClassName="grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5" />
       ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="text-[12px] text-secondary">Health Score</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-primary mt-1">

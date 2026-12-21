@@ -11,6 +11,7 @@ import type {
   DockerOverview,
   DoctorFixAction,
   DoctorReport,
+  DownloadedInstallerResult,
   EnvVariable,
   FileEntry,
   GitBlameLine,
@@ -36,6 +37,8 @@ import type {
   ServerGroup,
   ServerPartitionsConfig,
   ServerRepoLink,
+  StorageBackupInfo,
+  StorageBackupResult,
   StorageStats,
   TelegramParseMode,
   WebhookEvent,
@@ -651,6 +654,33 @@ export const api = {
     request<{ settings: AppSettings; storage: StorageStats }>('/api/settings/reset', { method: 'POST' }),
   vacuumStorage: () => request<{ storage: StorageStats }>('/api/storage/vacuum', { method: 'POST' }),
   purgeTelemetry: () => request<{ storage: StorageStats }>('/api/storage/purge-telemetry', { method: 'POST' }),
+  listStorageBackups: () =>
+    request<{
+      paths: {
+        homeDir: string;
+        dataDir: string;
+        dbPath: string;
+        backupsDir: string;
+        updatesDir: string;
+        configSnapshotPath: string;
+      };
+      backups: StorageBackupInfo[];
+      storage: StorageStats;
+    }>('/api/storage/backups'),
+  createStorageBackup: (payload: { reason?: string; currentVersion?: string; targetVersion?: string } = {}) =>
+    request<{
+      backup: StorageBackupResult;
+      storage: StorageStats;
+      backups: StorageBackupInfo[];
+    }>('/api/storage/backup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  downloadLatestInstaller: (currentVersion: string) =>
+    request<DownloadedInstallerResult>('/api/updates/download', {
+      method: 'POST',
+      body: JSON.stringify({ currentVersion }),
+    }),
   exportConfig: () => request<Record<string, unknown>>('/api/config/export'),
   importConfig: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>('/api/config/import', {

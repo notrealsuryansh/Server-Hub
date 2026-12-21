@@ -315,13 +315,15 @@ async function listPosixOsProcesses(managedPidMap: Map<number, string>): Promise
     for (const line of stdout.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const match = trimmed.match(/^(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(\S+)\s*(.*)$/);
+      const match = trimmed.match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/);
       if (!match) continue;
       const pid = Number(match[1]);
       const ppid = Number(match[2]);
       const user = match[3];
-      const cpuPercent = Number(match[4]) || 0;
-      const rssKb = Number(match[5]) || 0;
+      const rawCpu = Number(match[4]);
+      const cpuPercent = Number.isFinite(rawCpu) && rawCpu >= 0 ? rawCpu : null;
+      const rawRssKb = Number(match[5]);
+      const ramMb = Number.isFinite(rawRssKb) && rawRssKb >= 0 ? Number((rawRssKb / 1024).toFixed(1)) : null;
       const state = match[6];
       const name = match[7];
       const command = match[8] || name;
@@ -333,7 +335,7 @@ async function listPosixOsProcesses(managedPidMap: Map<number, string>): Promise
         name,
         user,
         cpuPercent,
-        ramMb: Number((rssKb / 1024).toFixed(1)),
+        ramMb,
         state,
         command,
         isProtected,

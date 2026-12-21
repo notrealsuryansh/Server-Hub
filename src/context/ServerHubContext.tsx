@@ -21,7 +21,13 @@ import type {
 } from '../shared/types';
 import { api } from '../lib/api';
 import { apiUrl } from '../lib/apiBase';
-import { setPreferNativeTauriBridge, syncNativeLiquidGlass } from '../lib/tauriBridge';
+import {
+  checkForAppUpdate,
+  installAppUpdate,
+  isTauriRuntime,
+  setPreferNativeTauriBridge,
+  syncNativeLiquidGlass,
+} from '../lib/tauriBridge';
 import { useToast } from '../components/ui/Toast';
 
 export interface MetricPoint {
@@ -402,6 +408,43 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  const autoUpdateCheckedRef = useRef(false);
+  useEffect(() => {
+    if (loading || autoUpdateCheckedRef.current) return;
+    if (!isTauriRuntime() || !settings.general.autoCheckUpdates) return;
+    autoUpdateCheckedRef.current = true;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await checkForAppUpdate();
+        if (result.status !== 'available') return;
+        if (result.canInstallInApp && settings.general.autoInstallUpdates) {
+          pushToast(
+            'info',
+            `Auto-updating to v${result.latestVersion}`,
+            'Backing up ~/.serverhub before installing…'
+          );
+          await installAppUpdate(undefined, async (targetVersion) => {
+            await api.createStorageBackup({
+              reason: 'pre-update',
+              currentVersion: __APP_VERSION__,
+              targetVersion,
+            });
+          });
+        } else {
+          pushToast(
+            'info',
+            `ServerHub v${result.latestVersion} available`,
+            'Open Settings → About → Software Updates to install safely.'
+          );
+        }
+      } catch {
+        // Non-fatal silent failure on background startup update check.
+      }
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [loading, pushToast, settings.general.autoCheckUpdates, settings.general.autoInstallUpdates]);
 
   // Apply appearance dynamically & respond to OS color scheme changes when theme === 'system'
   useEffect(() => {

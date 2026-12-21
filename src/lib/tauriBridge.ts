@@ -532,11 +532,33 @@ export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
   }
 }
 
-export async function installAppUpdate(onProgress?: (progress: AppUpdateProgress) => void): Promise<void> {
+export async function openServerHubHome(): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Available in desktop app only' };
+  }
+  const res = await invokeTauriCommand<string>('open_serverhub_home');
+  return res.ok ? { ok: true, path: res.data } : { ok: false, error: res.error };
+}
+
+export async function launchDownloadedInstaller(filePath: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Run the downloaded installer from ~/.serverhub/updates/ in your file manager.' };
+  }
+  const res = await invokeTauriCommand<void>('launch_downloaded_installer', { path: filePath });
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
+}
+
+export async function installAppUpdate(
+  onProgress?: (progress: AppUpdateProgress) => void,
+  beforeInstall?: (targetVersion: string) => Promise<void>
+): Promise<void> {
   if (!pendingNativeUpdate) {
     throw new Error('No verified desktop update is ready to install. Run Check for Updates first.');
   }
   const update = pendingNativeUpdate;
+  if (beforeInstall) {
+    await beforeInstall(stripVersionPrefix(update.version));
+  }
   let downloaded = 0;
   let total: number | null = null;
 

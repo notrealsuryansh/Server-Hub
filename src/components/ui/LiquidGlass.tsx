@@ -256,21 +256,21 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
         <LiquidGlassBar
           glassEnabled={glassEnabled}
           variant="dock"
-          className="h-14 rounded-full border px-3.5 flex items-center justify-between gap-3"
+          className="h-14 rounded-full border px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-3"
         >
           {/* Left: Active / Selected Server Identity & Metrics */}
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSwitcherOpen((o) => !o)}
               aria-label="Switch active server in control bar"
               aria-expanded={switcherOpen}
-              className="apple-btn apple-btn-ghost flex items-center gap-2.5 min-w-0 rounded-full px-2.5 py-1 cursor-pointer text-left"
+              className="apple-btn apple-btn-ghost flex items-center gap-2 min-w-0 rounded-full px-1.5 sm:px-2.5 py-1 cursor-pointer text-left"
             >
               <RuntimeIcon runtime={activeServer.runtime} size="sm" />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[13px] font-semibold text-primary truncate max-w-[160px] sm:max-w-[220px]">
+                  <span className="text-[12.5px] sm:text-[13px] font-semibold text-primary truncate max-w-[100px] min-[420px]:max-w-[160px] sm:max-w-[220px]">
                     {activeServer.name}
                   </span>
                   <ChevronUp className={`w-3.5 h-3.5 text-muted shrink-0 transition-transform ${switcherOpen ? 'rotate-180' : ''}`} />
@@ -279,7 +279,7 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
                   <span className={running ? 'text-success' : 'text-muted'}>
                     {running ? 'Running' : activeServer.status === 'error' ? 'Error' : 'Stopped'}
                   </span>
-                  {activeServer.port && <span>:{activeServer.port}</span>}
+                  {activeServer.port && <span className="hidden min-[420px]:inline">:{activeServer.port}</span>}
                   {running && (
                     <span className="hidden sm:inline text-muted">
                       {activeServer.cpuPercent.toFixed(1)}% · {formatMb(activeServer.ramMb)}

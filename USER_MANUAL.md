@@ -19,7 +19,14 @@ ServerHub is a local-first server, process, telemetry, Git, API, terminal, and M
 npm ci
 npm run dev
 ```
-Open `http://127.0.0.1:3000` in your browser.
+Open `http://127.0.0.1:3000` in your browser. Web/dev startup binds to `127.0.0.1` by default, and the Tauri desktop sidecar is always locked to `127.0.0.1`.
+
+To explicitly opt in to LAN access in web mode on a trusted network:
+```bash
+SERVERHUB_HOST=0.0.0.0 npm run dev
+# or production:
+NODE_ENV=production SERVERHUB_HOST=0.0.0.0 node server.mjs
+```
 
 ### Typecheck & Production Build
 ```bash
@@ -37,7 +44,8 @@ NODE_ENV=production node server.mjs
 ```bash
 docker compose up -d --build
 ```
-- **App URL:** `http://127.0.0.1:3000`
+- **App URL:** `http://127.0.0.1:3000` (published on host loopback `127.0.0.1:3000:3000` by default; `SERVERHUB_HOST=0.0.0.0` runs inside the container so port forwarding and health checks work).
+- **Explicit LAN Opt-In (trusted networks only):** `SERVERHUB_PUBLISH_HOST=0.0.0.0 docker compose up -d`
 - **Database Persistence:** Stored in named volume `serverhub_data` (`/app/data/serverhub.db`).
 - **Workspace Mount:** Your project directory is mounted to `/workspace` inside the container.
 - **Stop:**
@@ -54,7 +62,7 @@ docker build -t serverhub:latest .
 # 2. Run with persistent SQLite storage
 docker run -d \
   --name serverhub \
-  -p 3000:3000 \
+  -p 127.0.0.1:3000:3000 \
   -v serverhub_data:/app/data \
   -v "$(pwd)":/workspace \
   --restart unless-stopped \
@@ -74,6 +82,8 @@ docker logs -f serverhub
 | --- | --- | --- |
 | `NODE_ENV` | `production` | Enables serving static frontend from `dist/` |
 | `PORT` / `SERVERHUB_PORT` | `3000` | HTTP server port |
+| `SERVERHUB_HOST` | `127.0.0.1` (web/dev/sidecar), `0.0.0.0` (Docker container) | Bind address inside process (ignored in Tauri sidecar mode, which stays `127.0.0.1`). Set `0.0.0.0` explicitly to enable LAN access in web mode. |
+| `SERVERHUB_PUBLISH_HOST` | `127.0.0.1` (Compose only) | Host interface Docker Compose publishes port `3000` on. Set `0.0.0.0` explicitly for LAN access. |
 | `SERVERHUB_DATA_DIR` | `/app/data` | SQLite database directory |
 | `SERVERHUB_WORKSPACE_ROOT` | `/workspace` | Root folder for Files, Git, and Server defaults |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Optional local AI log/diff diagnostics host |

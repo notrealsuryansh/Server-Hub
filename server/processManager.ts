@@ -259,8 +259,11 @@ export class ProcessManager {
       if (st.pid && st.status === 'running') {
         const p = byPid.get(st.pid);
         if (p) {
-          if (st.cpuPercent !== p.cpuPercent || st.ramMb !== p.ramMb) {
+          if (p.cpuPercent !== null && st.cpuPercent !== p.cpuPercent) {
             st.cpuPercent = p.cpuPercent;
+            changed = true;
+          }
+          if (p.ramMb !== null && st.ramMb !== p.ramMb) {
             st.ramMb = p.ramMb;
             changed = true;
           }

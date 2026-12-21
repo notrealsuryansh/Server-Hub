@@ -42,7 +42,7 @@ import { analyzeLogsWithOllama, checkOllamaStatus } from './server/ollamaService
 import { orderServersByDependencies, ProcessManager } from './server/processManager';
 import { probeRemoteTcp, validateRemoteHost } from './server/remoteService';
 import { detectInstalledRuntimes } from './server/runtimeDetector';
-import { LocalStore } from './server/store';
+import { getStoragePaths, LocalStore } from './server/store';
 import {
   collectHostMetrics,
   killOsProcess,
@@ -124,6 +124,22 @@ function resolveServerPort(): number {
   }
   const envPort = Number(process.env.SERVERHUB_PORT || process.env.PORT);
   return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+function resolveBindHost(isSidecar: boolean): string {
+  // Always keep the embedded Tauri desktop sidecar strictly on loopback.
+  if (isSidecar) return '127.0.0.1';
+  const hostFlagIdx = process.argv.indexOf('--host');
+  if (hostFlagIdx !== -1 && process.argv[hostFlagIdx + 1]?.trim()) {
+    return process.argv[hostFlagIdx + 1].trim();
+  }
+  const envHost = process.env.SERVERHUB_HOST?.trim();
+  return envHost || '127.0.0.1';
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
 }
 
 function isAllowedDesktopOrigin(origin: string): boolean {
@@ -2137,6 +2153,182 @@ async function bootstrap() {
     res.json({ storage: store.getStorageStats() });
   });
 
+  app.get('/api/storage/backups', (_req, res) => {
+    res.json({
+      paths: getStoragePaths(),
+      backups: store.listBackups(),
+      storage: store.getStorageStats(),
+    });
+  });
+
+  app.post('/api/storage/backup', (req, res) => {
+    const body = (req.body || {}) as {
+      reason?: string;
+      currentVersion?: string;
+      targetVersion?: string;
+    };
+    const backup = store.createBackup({
+      reason: body.reason || 'manual',
+      currentVersion: body.currentVersion || '1.0.0',
+      targetVersion: body.targetVersion,
+    });
+    res.json({
+      backup,
+      storage: store.getStorageStats(),
+      backups: store.listBackups(),
+    });
+  });
+
+  app.post('/api/updates/download', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { currentVersion?: string };
+      const currentVersion = String(body.currentVersion || '1.0.0').trim() || '1.0.0';
+      const relRes = await fetch('https://api.github.com/repos/notrealsuryansh/Server-Hub/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ServerHub-Updater' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (relRes.status === 404) {
+        return res.status(404).json({ error: 'No public GitHub releases have been published yet.' });
+      }
+      if (!relRes.ok) {
+        return res.status(502).json({ error: `GitHub Releases returned HTTP ${relRes.status}` });
+      }
+      const release = (await relRes.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
+      };
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const version = String(release.tag_name || '').replace(/^v/i, '').trim() || 'latest';
+      const releaseUrl =
+        typeof release.html_url === 'string' && release.html_url.startsWith('https://github.com/')
+          ? release.html_url
+          : 'https://github.com/notrealsuryansh/Server-Hub/releases/latest';
+
+      const pickAsset = (predicates: Array<(name: string) => boolean>) => {
+        for (const pred of predicates) {
+          const hit = assets.find((a) => pred(a.name));
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      let asset: { name: string; browser_download_url: string; size?: number } | null = null;
+      if (process.platform === 'win32') {
+        asset = pickAsset([
+          (n) => n.toLowerCase().endsWith('-setup.exe'),
+          (n) => n.toLowerCase().endsWith('.exe'),
+          (n) => n.toLowerCase().endsWith('.msi'),
+        ]);
+      } else if (process.platform === 'darwin') {
+        const isArm = process.arch === 'arm64';
+        asset = pickAsset([
+          (n) => (isArm ? /aarch64|arm64/i.test(n) : /x86_64|x64|amd64/i.test(n)) && n.endsWith('.dmg'),
+          (n) => n.endsWith('.dmg'),
+        ]);
+      } else {
+        asset = pickAsset([
+          (n) => n.endsWith('.AppImage'),
+          (n) => n.endsWith('.deb'),
+          (n) => n.endsWith('.rpm'),
+        ]);
+      }
+
+      if (!asset) {
+        return res.status(404).json({
+          error: `No matching installer asset found for ${process.platform} (${process.arch}) in release v${version}.`,
+          releaseUrl,
+        });
+      }
+
+      const parsedUrl = new URL(asset.browser_download_url);
+      if (
+        parsedUrl.protocol !== 'https:' ||
+        (parsedUrl.hostname !== 'github.com' && parsedUrl.hostname !== 'objects.githubusercontent.com')
+      ) {
+        return res.status(400).json({ error: 'Refusing to download installer from untrusted host.' });
+      }
+
+      // Always snapshot config & SQLite database into ~/.serverhub/backups before downloading update
+      const backup = store.createBackup({
+        reason: 'pre-update',
+        currentVersion,
+        targetVersion: version,
+      });
+
+      const { updatesDir } = getStoragePaths();
+      fs.mkdirSync(updatesDir, { recursive: true });
+      const safeName = path.basename(asset.name).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const targetPath = path.join(updatesDir, safeName);
+
+      const dlRes = await fetch(parsedUrl.toString(), {
+        headers: { 'User-Agent': 'ServerHub-Updater' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(120000),
+      });
+      if (!dlRes.ok) {
+        return res.status(502).json({ error: `Installer download failed (HTTP ${dlRes.status}).` });
+      }
+      const finalHost = new URL(dlRes.url).hostname;
+      if (finalHost !== 'github.com' && finalHost !== 'objects.githubusercontent.com') {
+        return res.status(400).json({ error: 'Installer redirect pointed to an untrusted host.' });
+      }
+
+      const buffer = Buffer.from(await dlRes.arrayBuffer());
+      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+      // Optional SHA256SUMS.txt verification when present on the GitHub Release
+      let sha256Verified = false;
+      const sumsAsset = assets.find((a) => a.name === 'SHA256SUMS.txt');
+      if (sumsAsset) {
+        try {
+          const sumsUrl = new URL(sumsAsset.browser_download_url);
+          if (
+            sumsUrl.protocol === 'https:' &&
+            (sumsUrl.hostname === 'github.com' || sumsUrl.hostname === 'objects.githubusercontent.com')
+          ) {
+            const sumsRes = await fetch(sumsUrl.toString(), { signal: AbortSignal.timeout(15000) });
+            if (sumsRes.ok) {
+              const sumsText = await sumsRes.text();
+              const line = sumsText
+                .split(/\r?\n/)
+                .find((l) => l.trim().endsWith(` ${asset!.name}`) || l.trim().endsWith(`*${asset!.name}`));
+              if (line) {
+                const expectedHash = line.trim().split(/\s+/)[0]?.toLowerCase();
+                if (expectedHash && expectedHash !== sha256.toLowerCase()) {
+                  return res.status(502).json({
+                    error: 'Downloaded installer SHA-256 checksum mismatch — aborted for safety.',
+                  });
+                }
+                sha256Verified = expectedHash === sha256.toLowerCase();
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if checksum file couldn't be fetched
+        }
+      }
+
+      fs.writeFileSync(targetPath, buffer);
+      return res.json({
+        ok: true,
+        version,
+        fileName: safeName,
+        filePath: targetPath,
+        sizeBytes: buffer.length,
+        sha256,
+        sha256Verified,
+        downloadUrl: asset.browser_download_url,
+        releaseUrl,
+        backup,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to download installer',
+      });
+    }
+  });
+
   app.get('/api/config/export', (_req, res) => {
     res.json(store.exportConfig());
   });
@@ -2575,10 +2767,16 @@ async function bootstrap() {
     app.use(vite.middlewares);
   }
 
-  const bindHost = isSidecar ? '127.0.0.1' : '0.0.0.0';
+  const bindHost = resolveBindHost(isSidecar);
   const server = app.listen(PORT, bindHost, () => {
     startupMs = Date.now() - bootStartedAt;
-    console.log(`ServerHub listening on http://${bindHost}:${PORT} (${startupMs}ms)`);
+    if (isLoopbackHost(bindHost)) {
+      console.log(`ServerHub listening on http://${bindHost}:${PORT} (${startupMs}ms) [localhost-only]`);
+    } else {
+      console.log(
+        `ServerHub listening on http://${bindHost}:${PORT} (${startupMs}ms) [external/LAN bind enabled via SERVERHUB_HOST/--host]`
+      );
+    }
   });
 
   const cleanup = async () => {

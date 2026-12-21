@@ -138,8 +138,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarFilter, setSidebarFilter] = useState('');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [windowFocused, setWindowFocused] = useState(true);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
   const [customSidebarWidth, setCustomSidebarWidth] = useState<number | null>(null);
   const resizingSidebarRef = useRef(false);
+
+  // Track viewport width so sidebar and controls adapt smoothly to half-screen and compact sizes
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Track window focus so macOS traffic lights dim naturally when window loses focus
   useEffect(() => {
@@ -279,11 +289,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const desktopSidebarWidth = useMemo(() => {
     if (sidebarCollapsed) return 68;
-    if (customSidebarWidth) return customSidebarWidth;
-    if (settings.appearance.sidebarWidth === 'compact') return 216;
-    if (settings.appearance.sidebarWidth === 'wide') return 264;
-    return 236;
-  }, [customSidebarWidth, settings.appearance.sidebarWidth, sidebarCollapsed]);
+    const maxForViewport = viewportWidth < 960 ? 204 : viewportWidth < 1160 ? 228 : 300;
+    if (customSidebarWidth) return Math.min(customSidebarWidth, maxForViewport);
+    if (settings.appearance.sidebarWidth === 'compact') return Math.min(216, maxForViewport);
+    if (settings.appearance.sidebarWidth === 'wide') return Math.min(264, maxForViewport);
+    return Math.min(236, maxForViewport);
+  }, [customSidebarWidth, settings.appearance.sidebarWidth, sidebarCollapsed, viewportWidth]);
 
   const filteredSections = useMemo(() => {
     const q = sidebarFilter.trim().toLowerCase();
@@ -719,11 +730,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               if (target.closest('button') || target.closest('[data-tauri-drag-region="false"]')) return;
               handleWindowToggleMaximize();
             }}
-            className={`sticky top-0 z-20 pointer-events-none flex items-center justify-between gap-3 px-4 md:px-6 pt-2.5 pb-2 select-none ${
+            className={`sticky top-0 z-20 pointer-events-none flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-4 md:px-6 pt-2.5 pb-2 select-none ${
               glassEnabled ? 'liquid-glass-top-edge' : 'bg-app/95 border-b border-border-subtle'
             }`}
           >
-            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-2.5 shrink-0">
+            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {windowControlStyle === 'macos' && (sidebarCollapsed || viewportWidth < 768) && (
+                <div className="flex items-center pr-0.5 sm:pr-1">
+                  <TrafficLightControls
+                    windowFocused={windowFocused}
+                    onClose={handleWindowClose}
+                    onMinimize={handleWindowMinimize}
+                    onMaximize={handleWindowToggleMaximize}
+                  />
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((o) => !o)}
@@ -734,17 +756,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               >
                 <Menu className="w-4 h-4" />
               </button>
-
-              {windowControlStyle === 'macos' && sidebarCollapsed && (
-                <div className="hidden md:flex items-center pr-1">
-                  <TrafficLightControls
-                    windowFocused={windowFocused}
-                    onClose={handleWindowClose}
-                    onMinimize={handleWindowMinimize}
-                    onMaximize={toggleFullscreen}
-                  />
-                </div>
-              )}
 
               <button
                 type="button"
@@ -800,9 +811,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
 
             {/* Right-aligned Liquid Glass Switcher Capsule + Circular Search & Utility Buttons */}
-            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-2 ml-auto shrink-0">
+            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 ml-auto shrink-0">
               <div
-                className={`hidden lg:inline-flex items-center h-9 p-1 rounded-full gap-0.5 shrink-0 ${
+                className={`hidden xl:inline-flex items-center h-9 p-1 rounded-full gap-0.5 shrink-0 ${
                   glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle'
                 }`}
               >
@@ -894,7 +905,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
 
               {windowControlStyle === 'windows' && (
-                <div className="hidden sm:flex items-center ml-1 border-l border-border-subtle pl-1.5 gap-0.5">
+                <div className="flex items-center ml-0.5 sm:ml-1 border-l border-border-subtle pl-1 sm:pl-1.5 gap-0.5">
                   <button
                     type="button"
                     title="Minimize"
@@ -906,9 +917,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </button>
                   <button
                     type="button"
-                    title="Maximize / Fullscreen"
-                    aria-label="Toggle fullscreen"
-                    onClick={toggleFullscreen}
+                    title="Maximize / Restore"
+                    aria-label="Toggle maximize"
+                    onClick={handleWindowToggleMaximize}
                     className="w-7 h-7 flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-hover cursor-pointer"
                   >
                     <Square className="w-3 h-3" />
@@ -928,7 +939,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </header>
 
           {/* Active Page Viewport (Content scrolls cleanly under floating top pills and above bottom dock) */}
-          <div className="mx-auto w-full max-w-[1440px] min-h-[calc(100%-5rem)] px-5 pt-2 pb-24 md:px-7 md:pt-3">
+          <div className="mx-auto w-full max-w-[1680px] 2xl:max-w-[1920px] min-h-[calc(100%-5rem)] px-3 pt-2 pb-28 sm:px-5 md:px-7 md:pt-3 md:pb-24">
             <div key={route} className="apple-zoom-enter">
               {children}
             </div>

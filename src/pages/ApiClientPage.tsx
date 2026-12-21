@@ -626,7 +626,7 @@ export function ApiClientPage() {
                     </div>
                   )}
                   {draft.auth.type === 'apikey' && (
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <Input
                         aria-label="API Key header or query name"
                         mono

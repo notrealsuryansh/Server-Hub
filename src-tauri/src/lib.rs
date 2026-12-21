@@ -177,6 +177,112 @@ fn is_updater_configured(state: State<'_, UpdaterState>) -> bool {
     state.configured.load(Ordering::Relaxed)
 }
 
+fn resolve_serverhub_home(app: &AppHandle) -> std::path::PathBuf {
+    if let Ok(custom) = std::env::var("SERVERHUB_HOME") {
+        if !custom.trim().is_empty() {
+            return std::path::PathBuf::from(custom.trim());
+        }
+    }
+    app.path()
+        .home_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(".serverhub")
+}
+
+#[cfg(not(debug_assertions))]
+fn migrate_legacy_app_data_db(app: &AppHandle, target_data_dir: &std::path::Path) {
+    let target_db = target_data_dir.join("serverhub.db");
+    if target_db.exists() {
+        return;
+    }
+    if let Ok(legacy_dir) = app.path().app_data_dir() {
+        let legacy_db = legacy_dir.join("serverhub.db");
+        if legacy_db.exists() && legacy_db != target_db {
+            let _ = std::fs::create_dir_all(target_data_dir);
+            let _ = std::fs::copy(&legacy_db, &target_db);
+            for suffix in ["-wal", "-shm"] {
+                let side = legacy_dir.join(format!("serverhub.db{suffix}"));
+                if side.exists() {
+                    let _ = std::fs::copy(&side, target_data_dir.join(format!("serverhub.db{suffix}")));
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn open_serverhub_home(app: AppHandle) -> Result<String, String> {
+    let home = resolve_serverhub_home(&app);
+    std::fs::create_dir_all(&home).map_err(|e| format!("Failed to create .serverhub directory: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&home)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&home)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&home)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    Ok(home.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn launch_downloaded_installer(path: String, app: AppHandle) -> Result<(), String> {
+    let updates_dir = resolve_serverhub_home(&app).join("updates");
+    let canonical_updates = std::fs::canonicalize(&updates_dir)
+        .map_err(|e| format!("Updates directory not accessible: {e}"))?;
+    let canonical_file = std::fs::canonicalize(std::path::PathBuf::from(&path))
+        .map_err(|e| format!("Installer file not found: {e}"))?;
+    if !canonical_file.starts_with(&canonical_updates) || !canonical_file.is_file() {
+        return Err("Installer must reside inside ~/.serverhub/updates/".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let raw_path = canonical_file.to_string_lossy();
+        let clean_path = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path);
+        let ext = canonical_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let spawn_result = if ext == "msi" {
+            Command::new("msiexec").args(["/i", clean_path]).spawn()
+        } else if ext == "exe" {
+            Command::new(clean_path).spawn()
+        } else {
+            Command::new("explorer").arg(clean_path).spawn()
+        };
+        spawn_result.map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&canonical_file)
+            .spawn()
+            .map_err(|e| format!("Failed to open macOS installer: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&canonical_file)
+            .spawn()
+            .map_err(|e| format!("Failed to open Linux installer: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(desktop)]
 fn has_updater_pubkey(app: &AppHandle) -> bool {
     app.config()
@@ -247,11 +353,14 @@ pub fn run() {
             }
             #[cfg(not(debug_assertions))]
             {
-                let data_dir = app
-                    .path()
-                    .app_data_dir()
-                    .unwrap_or_else(|_| std::env::temp_dir().join("serverhub"));
+                let serverhub_home = resolve_serverhub_home(app.handle());
+                let data_dir = serverhub_home.join("data");
+                let backups_dir = serverhub_home.join("backups");
+                let updates_dir = serverhub_home.join("updates");
                 let _ = std::fs::create_dir_all(&data_dir);
+                let _ = std::fs::create_dir_all(&backups_dir);
+                let _ = std::fs::create_dir_all(&updates_dir);
+                migrate_legacy_app_data_db(app.handle(), &data_dir);
                 let workspace_dir = app
                     .path()
                     .home_dir()
@@ -266,7 +375,10 @@ pub fn run() {
                     .env("NODE_ENV", "production")
                     .env("SERVERHUB_SIDECAR", "1")
                     .env("SERVERHUB_PORT", &port_str)
+                    .env("SERVERHUB_HOME", serverhub_home.to_string_lossy().as_ref())
                     .env("SERVERHUB_DATA_DIR", data_dir.to_string_lossy().as_ref())
+                    .env("SERVERHUB_BACKUPS_DIR", backups_dir.to_string_lossy().as_ref())
+                    .env("SERVERHUB_UPDATES_DIR", updates_dir.to_string_lossy().as_ref())
                     .env(
                         "SERVERHUB_WORKSPACE_ROOT",
                         workspace_dir.to_string_lossy().as_ref(),
@@ -335,7 +447,9 @@ pub fn run() {
             run_git_native,
             detect_runtime_native,
             ping_native_bridge,
-            is_updater_configured
+            is_updater_configured,
+            open_serverhub_home,
+            launch_downloaded_installer
         ])
         .build(tauri::generate_context!())
         .expect("error while building ServerHub Tauri application");

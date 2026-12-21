@@ -7,11 +7,12 @@ services:
     container_name: serverhub
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${SERVERHUB_PUBLISH_HOST:-127.0.0.1}:3000:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
       SERVERHUB_PORT: "3000"
+      SERVERHUB_HOST: "0.0.0.0"
       SERVERHUB_DATA_DIR: /app/data
       SERVERHUB_WORKSPACE_ROOT: /workspace
     volumes:

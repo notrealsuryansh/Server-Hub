@@ -26,6 +26,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     startMinimized: false,
     minimizeToTray: true,
     defaultBrowser: 'system',
+    autoCheckUpdates: true,
+    autoInstallUpdates: false,
   },
   appearance: {
     theme: 'true-black',
@@ -111,7 +113,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     strictHostKeyCheck: true,
   },
   storage: {
-    dbPath: './data/serverhub.db',
+    dbPath: '~/.serverhub/data/serverhub.db',
     autoVacuum: true,
   },
   shortcuts: {

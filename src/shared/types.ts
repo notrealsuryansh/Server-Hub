@@ -198,8 +198,8 @@ export interface ProcessInfo {
   ppid: number;
   name: string;
   user: string;
-  cpuPercent: number;
-  ramMb: number;
+  cpuPercent: number | null;
+  ramMb: number | null;
   state: string;
   command: string;
   isProtected: boolean;
@@ -289,6 +289,8 @@ export interface AppSettings {
     startMinimized: boolean;
     minimizeToTray: boolean;
     defaultBrowser: string;
+    autoCheckUpdates: boolean;
+    autoInstallUpdates: boolean;
   };
   appearance: {
     theme: ThemeMode;
@@ -408,6 +410,12 @@ export interface AppSettings {
 
 export interface StorageStats {
   dbPath: string;
+  homeDir?: string;
+  dataDir?: string;
+  backupsDir?: string;
+  updatesDir?: string;
+  configSnapshotPath?: string;
+  backupsCount?: number;
   dbSizeBytes: number;
   serversCount: number;
   groupsCount: number;
@@ -418,6 +426,38 @@ export interface StorageStats {
   incidentsCount: number;
   apiCollectionsCount: number;
   webhooksCount: number;
+}
+
+export interface StorageBackupInfo {
+  fileName: string;
+  filePath: string;
+  kind: 'db' | 'config';
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface StorageBackupResult {
+  ok: boolean;
+  reason: string;
+  backupDir: string;
+  dbBackupPath: string | null;
+  jsonBackupPath: string;
+  configSnapshotPath: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface DownloadedInstallerResult {
+  ok: boolean;
+  version: string;
+  fileName: string;
+  filePath: string;
+  sizeBytes: number;
+  sha256: string;
+  sha256Verified: boolean;
+  downloadUrl: string;
+  releaseUrl: string;
+  backup: StorageBackupResult;
 }
 
 export interface McpPermissions {

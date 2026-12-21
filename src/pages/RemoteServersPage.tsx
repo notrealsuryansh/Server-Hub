@@ -262,8 +262,8 @@ export function RemoteServersPage() {
             onChange={(e) => setName(e.target.value)}
             required
           />
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
               <Input
                 label="Hostname or IP"
                 mono
@@ -281,7 +281,7 @@ export function RemoteServersPage() {
               onChange={(e) => setPort(e.target.value)}
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Username"
               mono

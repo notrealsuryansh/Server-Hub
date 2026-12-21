@@ -93,7 +93,7 @@ jobs:
 
       - name: Run & verify Docker container
         run: |
-          docker run -d --name serverhub-smoke -p 3930:3000 -v serverhub_ci_data:/app/data serverhub:ci
+          docker run -d --name serverhub-smoke -p 127.0.0.1:3930:3000 -v serverhub_ci_data:/app/data serverhub:ci
           trap "docker logs serverhub-smoke || true; docker rm -f serverhub-smoke || true; docker volume rm serverhub_ci_data || true" EXIT
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:3930/api/health | grep -q '"ok":true'; then

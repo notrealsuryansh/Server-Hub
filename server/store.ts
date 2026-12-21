@@ -26,12 +26,50 @@ import type {
   WebhookEvent,
 } from '../src/shared/types';
 
+const SERVERHUB_HOME = process.env.SERVERHUB_HOME
+  ? path.resolve(process.env.SERVERHUB_HOME)
+  : path.join(os.homedir(), '.serverhub');
 const DATA_DIR = process.env.SERVERHUB_DATA_DIR
   ? path.resolve(process.env.SERVERHUB_DATA_DIR)
-  : process.env.SERVERHUB_SIDECAR === '1'
-    ? path.join(os.homedir(), '.serverhub', 'data')
-    : path.resolve(process.cwd(), 'data');
+  : path.join(SERVERHUB_HOME, 'data');
+const BACKUPS_DIR = process.env.SERVERHUB_BACKUPS_DIR
+  ? path.resolve(process.env.SERVERHUB_BACKUPS_DIR)
+  : path.join(SERVERHUB_HOME, 'backups');
+const UPDATES_DIR = process.env.SERVERHUB_UPDATES_DIR
+  ? path.resolve(process.env.SERVERHUB_UPDATES_DIR)
+  : path.join(SERVERHUB_HOME, 'updates');
+const CONFIG_SNAPSHOT_PATH = path.join(SERVERHUB_HOME, 'config.json');
 const DB_PATH = path.join(DATA_DIR, 'serverhub.db');
+
+export function getStoragePaths() {
+  return {
+    homeDir: SERVERHUB_HOME,
+    dataDir: DATA_DIR,
+    dbPath: DB_PATH,
+    backupsDir: BACKUPS_DIR,
+    updatesDir: UPDATES_DIR,
+    configSnapshotPath: CONFIG_SNAPSHOT_PATH,
+  };
+}
+
+function migrateLegacyDatabaseIfNeeded() {
+  if (fs.existsSync(DB_PATH)) return;
+  const legacyDb = path.resolve(process.cwd(), 'data', 'serverhub.db');
+  if (path.resolve(legacyDb) === path.resolve(DB_PATH)) return;
+  if (!fs.existsSync(legacyDb)) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.copyFileSync(legacyDb, DB_PATH);
+    for (const suffix of ['-wal', '-shm']) {
+      const legacySide = `${legacyDb}${suffix}`;
+      if (fs.existsSync(legacySide)) {
+        fs.copyFileSync(legacySide, `${DB_PATH}${suffix}`);
+      }
+    }
+  } catch (err) {
+    console.warn('[ServerHub] Failed to migrate legacy ./data/serverhub.db:', err);
+  }
+}
 
 const SALVAGE_TABLES = [
   'servers',
@@ -54,13 +92,17 @@ export class LocalStore {
   private metricWriteCount = 0;
 
   constructor() {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    for (const dir of [SERVERHUB_HOME, DATA_DIR, BACKUPS_DIR, UPDATES_DIR]) {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
     }
+    migrateLegacyDatabaseIfNeeded();
     this.db = this.openHealthyDatabase();
     this.configurePragmas(this.db);
     this.initSchema();
     this.ensureServersPartitionsColumn();
+    this.writeConfigSnapshot();
   }
 
   private configurePragmas(db: DatabaseSync) {
@@ -368,7 +410,7 @@ export class LocalStore {
           ? parsed.autoHealRules
           : DEFAULT_SETTINGS.autoHealRules,
         remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...parsed.remoteAccess },
-        storage: { ...DEFAULT_SETTINGS.storage, ...parsed.storage, dbPath: './data/serverhub.db' },
+        storage: { ...DEFAULT_SETTINGS.storage, ...parsed.storage, dbPath: DB_PATH },
         shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...parsed.shortcuts },
         integrations: { ...DEFAULT_SETTINGS.integrations, ...parsed.integrations },
         developerMode: { ...DEFAULT_SETTINGS.developerMode, ...parsed.developerMode },
@@ -410,7 +452,7 @@ export class LocalStore {
         ? settings.autoHealRules
         : DEFAULT_SETTINGS.autoHealRules,
       remoteAccess: { ...DEFAULT_SETTINGS.remoteAccess, ...(settings.remoteAccess || {}) },
-      storage: { ...DEFAULT_SETTINGS.storage, ...(settings.storage || {}), dbPath: './data/serverhub.db' },
+      storage: { ...DEFAULT_SETTINGS.storage, ...(settings.storage || {}), dbPath: DB_PATH },
       shortcuts: { ...DEFAULT_SETTINGS.shortcuts, ...(settings.shortcuts || {}) },
       integrations: { ...DEFAULT_SETTINGS.integrations, ...(settings.integrations || {}) },
       developerMode: { ...DEFAULT_SETTINGS.developerMode, ...(settings.developerMode || {}) },
@@ -420,6 +462,7 @@ export class LocalStore {
     this.db
       .prepare('INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json')
       .run('app_settings', JSON.stringify(merged));
+    this.writeConfigSnapshot();
     return merged;
   }
 
@@ -862,6 +905,101 @@ export class LocalStore {
     }));
   }
 
+  writeConfigSnapshot() {
+    try {
+      fs.mkdirSync(SERVERHUB_HOME, { recursive: true });
+      const payload = {
+        ...this.exportConfig(),
+        storagePaths: getStoragePaths(),
+      };
+      fs.writeFileSync(CONFIG_SNAPSHOT_PATH, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    } catch {
+      // Non-fatal: SQLite remains the primary store.
+    }
+  }
+
+  listBackups() {
+    if (!fs.existsSync(BACKUPS_DIR)) return [];
+    return fs
+      .readdirSync(BACKUPS_DIR)
+      .filter((name) => name.endsWith('.db') || name.endsWith('.json'))
+      .map((fileName) => {
+        const filePath = path.join(BACKUPS_DIR, fileName);
+        const stat = fs.statSync(filePath);
+        return {
+          fileName,
+          filePath,
+          kind: fileName.endsWith('.db') ? ('db' as const) : ('config' as const),
+          sizeBytes: stat.size,
+          createdAt: stat.mtime.toISOString(),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  createBackup({
+    reason = 'manual',
+    currentVersion = '1.0.0',
+    targetVersion,
+  }: {
+    reason?: string;
+    currentVersion?: string;
+    targetVersion?: string;
+  } = {}) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    } catch {
+      // Continue even if checkpoint is deferred.
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'manual';
+    const safeVer = String(currentVersion || '1.0.0').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || '1.0.0';
+    const safeTarget = targetVersion ? `-to-${String(targetVersion).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24)}` : '';
+    const baseName = `${safeReason}-${stamp}-v${safeVer}${safeTarget}`;
+
+    const jsonBackupPath = path.join(BACKUPS_DIR, `${baseName}.json`);
+    const exportPayload = {
+      ...this.exportConfig(),
+      backupMeta: { reason: safeReason, currentVersion: safeVer, targetVersion: targetVersion || null, createdAt: new Date().toISOString() },
+    };
+    fs.writeFileSync(jsonBackupPath, JSON.stringify(exportPayload, null, 2) + '\n', 'utf8');
+    this.writeConfigSnapshot();
+
+    let dbBackupPath: string | null = null;
+    if (fs.existsSync(DB_PATH)) {
+      dbBackupPath = path.join(BACKUPS_DIR, `${baseName}.db`);
+      fs.copyFileSync(DB_PATH, dbBackupPath);
+    }
+
+    // Keep latest 20 backup files (10 db+json pairs) so disk usage stays bounded.
+    const existing = this.listBackups();
+    if (existing.length > 20) {
+      for (const old of existing.slice(20)) {
+        try {
+          fs.rmSync(old.filePath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+
+    const sizeBytes =
+      (fs.existsSync(jsonBackupPath) ? fs.statSync(jsonBackupPath).size : 0) +
+      (dbBackupPath && fs.existsSync(dbBackupPath) ? fs.statSync(dbBackupPath).size : 0);
+
+    return {
+      ok: true,
+      reason: safeReason,
+      backupDir: BACKUPS_DIR,
+      dbBackupPath,
+      jsonBackupPath,
+      configSnapshotPath: CONFIG_SNAPSHOT_PATH,
+      createdAt: new Date().toISOString(),
+      sizeBytes,
+    };
+  }
+
   getStorageStats(): StorageStats {
     const stat = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH) : { size: 0 };
     const count = (table: string) => {
@@ -869,7 +1007,13 @@ export class LocalStore {
       return row.c;
     };
     return {
-      dbPath: './data/serverhub.db',
+      dbPath: DB_PATH,
+      homeDir: SERVERHUB_HOME,
+      dataDir: DATA_DIR,
+      backupsDir: BACKUPS_DIR,
+      updatesDir: UPDATES_DIR,
+      configSnapshotPath: CONFIG_SNAPSHOT_PATH,
+      backupsCount: this.listBackups().length,
       dbSizeBytes: stat.size,
       serversCount: count('servers'),
       groupsCount: count('groups'),

@@ -137,9 +137,11 @@ export function ProcessesPage() {
       header: 'CPU',
       align: 'right',
       sortable: true,
-      sortValue: (p) => p.cpuPercent,
+      sortValue: (p) => p.cpuPercent ?? -1,
       render: (p) => (
-        <span className="font-mono tabular-nums text-primary">{p.cpuPercent.toFixed(1)}%</span>
+        <span className={`font-mono tabular-nums ${p.cpuPercent === null ? 'text-muted' : 'text-primary'}`}>
+          {p.cpuPercent === null ? 'Unavailable' : `${p.cpuPercent.toFixed(1)}%`}
+        </span>
       ),
     },
     {
@@ -147,9 +149,11 @@ export function ProcessesPage() {
       header: 'RAM',
       align: 'right',
       sortable: true,
-      sortValue: (p) => p.ramMb,
+      sortValue: (p) => p.ramMb ?? -1,
       render: (p) => (
-        <span className="font-mono tabular-nums text-primary">{formatMb(p.ramMb)}</span>
+        <span className={`font-mono tabular-nums ${p.ramMb === null ? 'text-muted' : 'text-primary'}`}>
+          {p.ramMb === null ? 'Unavailable' : formatMb(p.ramMb)}
+        </span>
       ),
     },
     {

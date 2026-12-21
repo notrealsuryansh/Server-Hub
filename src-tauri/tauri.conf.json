@@ -15,10 +15,11 @@
     "windows": [
       {
         "title": "ServerHub",
-        "width": 1440,
-        "height": 900,
-        "minWidth": 1024,
-        "minHeight": 680,
+        "width": 1280,
+        "height": 820,
+        "minWidth": 360,
+        "minHeight": 480,
+        "center": true,
         "resizable": true,
         "decorations": false,
         "transparent": true

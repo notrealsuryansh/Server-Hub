@@ -775,7 +775,7 @@ export function LogsPage() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-3">
                 <div className="rounded-lg border border-border-subtle bg-elevated/35 p-3">
                   <div className="text-[11px] text-muted">Errors</div>
                   <div className="text-[18px] font-mono font-semibold text-error mt-0.5">

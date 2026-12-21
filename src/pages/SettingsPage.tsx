@@ -10,6 +10,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  FolderOpen,
   GitBranch,
   Globe,
   Info,
@@ -30,9 +31,11 @@ import { ACCENT_SWATCHES, DEFAULT_SETTINGS } from '../shared/defaults';
 import type {
   AppSettings,
   DensityMode,
+  DownloadedInstallerResult,
   LogLevel,
   MonoFontChoice,
   RouteId,
+  StorageBackupInfo,
   ThemeMode,
   WindowControlStyle,
 } from '../shared/types';
@@ -45,6 +48,9 @@ import {
   getDesktopBridgeInfo,
   installAppUpdate,
   isAppUpdaterConfigured,
+  isTauriRuntime,
+  launchDownloadedInstaller,
+  openServerHubHome,
   pingDesktopBridge,
   type AppUpdateProgress,
   type AppUpdateStatus,
@@ -118,6 +124,10 @@ export function SettingsPage() {
   const [updaterConfigured, setUpdaterConfigured] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [downloadingInstaller, setDownloadingInstaller] = useState(false);
+  const [downloadedInstaller, setDownloadedInstaller] = useState<DownloadedInstallerResult | null>(null);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [backups, setBackups] = useState<StorageBackupInfo[]>([]);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
 
@@ -136,23 +146,58 @@ export function SettingsPage() {
     }
   };
 
+  const loadBackups = async () => {
+    try {
+      const data = await api.listStorageBackups();
+      setBackups(data.backups || []);
+    } catch {
+      // ignore non-fatal load failure
+    }
+  };
+
   useEffect(() => {
     if (category === 'developer') {
       void loadDeveloperTelemetry(false);
     }
     if (category === 'about') {
       void isAppUpdaterConfigured().then(setUpdaterConfigured);
+      void loadBackups();
     }
   }, [category, settings.developerMode.preferNativeTauriBridge]);
+
+  const handleBackupNow = async () => {
+    setCreatingBackup(true);
+    try {
+      const res = await api.createStorageBackup({
+        reason: 'manual',
+        currentVersion: __APP_VERSION__,
+      });
+      setBackups(res.backups || []);
+      await refreshAll();
+      pushToast('success', 'Backup saved to ~/.serverhub/backups', `${formatBytes(res.backup.sizeBytes)} snapshot created`);
+    } catch (err) {
+      pushToast('error', 'Backup failed', err instanceof Error ? err.message : 'Unable to save backup.');
+    } finally {
+      setCreatingBackup(false);
+    }
+  };
+
+  const handleOpenHomeFolder = async () => {
+    const res = await openServerHubHome();
+    if (!res.ok) {
+      pushToast('info', 'Persistent Folder', storage?.homeDir || '~/.serverhub');
+    }
+  };
 
   const handleCheckForUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateProgress(null);
+    setDownloadedInstaller(null);
     try {
       const result = await checkForAppUpdate();
       setUpdateStatus(result);
       if (result.status === 'available') {
-        pushToast('info', `Update v${result.latestVersion} available`, result.canInstallInApp ? 'Ready to download and install in-app.' : 'Download the latest build from GitHub Releases.');
+        pushToast('info', `Update v${result.latestVersion} available`, result.canInstallInApp ? 'Ready to backup, download, and install.' : 'You can backup and download the installer directly.');
       } else if (result.status === 'up-to-date') {
         pushToast('success', 'ServerHub is up to date', `Version ${result.currentVersion}`);
       } else if (result.status === 'no-releases') {
@@ -169,13 +214,51 @@ export function SettingsPage() {
     setInstallingUpdate(true);
     setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
     try {
-      await installAppUpdate((progress) => setUpdateProgress(progress));
-      pushToast('success', 'Update installed', 'Relaunching ServerHub…');
+      await installAppUpdate(
+        (progress) => setUpdateProgress(progress),
+        async (targetVersion) => {
+          const res = await api.createStorageBackup({
+            reason: 'pre-update',
+            currentVersion: __APP_VERSION__,
+            targetVersion,
+          });
+          setBackups(res.backups || []);
+        }
+      );
+      pushToast('success', 'Update installed', 'Relaunching ServerHub with saved ~/.serverhub data…');
     } catch (err) {
       setUpdateProgress(null);
       pushToast('error', 'Update installation failed', err instanceof Error ? err.message : 'Unable to apply update.');
     } finally {
       setInstallingUpdate(false);
+    }
+  };
+
+  const handleDownloadInstaller = async () => {
+    setDownloadingInstaller(true);
+    try {
+      const result = await api.downloadLatestInstaller(__APP_VERSION__);
+      setDownloadedInstaller(result);
+      await loadBackups();
+      pushToast(
+        'success',
+        `Downloaded v${result.version}`,
+        `Saved to ~/.serverhub/updates/${result.fileName}${result.sha256Verified ? ' (SHA-256 verified)' : ''}`
+      );
+    } catch (err) {
+      pushToast('error', 'Installer download failed', err instanceof Error ? err.message : 'Unable to download installer.');
+    } finally {
+      setDownloadingInstaller(false);
+    }
+  };
+
+  const handleRunInstaller = async () => {
+    if (!downloadedInstaller) return;
+    const res = await launchDownloadedInstaller(downloadedInstaller.filePath);
+    if (res.ok) {
+      pushToast('info', 'Installer launched', 'Your ~/.serverhub config and database remain preserved.');
+    } else {
+      pushToast('info', 'Run downloaded installer', downloadedInstaller.filePath);
     }
   };
 
@@ -388,7 +471,7 @@ export function SettingsPage() {
         </aside>
 
         {/* Main Settings Workspace (800-1000px) */}
-        <div className="flex-1 w-full max-w-[920px] rounded-2xl border border-border-subtle bg-surface p-6 md:p-7">
+        <div className="flex-1 w-full max-w-[920px] rounded-2xl border border-border-subtle bg-surface p-4 sm:p-6 md:p-7">
           {category === 'general' && (
             <div>
               <h2 className="section-title">General</h2>
@@ -577,7 +660,7 @@ export function SettingsPage() {
 
               <div className="space-y-2.5">
                 <div className="text-[14px] font-medium text-primary">Theme</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-4 gap-3">
                   {renderThemeCard('true-black', 'True Black', 'OLED #000000 canvas', '#000000', '#1C1C1E', '#F5F5F7')}
                   {renderThemeCard('dark', 'Dark', 'Graphite #0C0D10 canvas', '#0C0D10', '#202229', '#F5F5F7')}
                   {renderThemeCard('light', 'Light', 'Daylight #F2F2F7 canvas', '#F2F2F7', '#FFFFFF', '#1D1D1F')}
@@ -1495,7 +1578,7 @@ export function SettingsPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="rounded-lg border border-border-subtle bg-elevated/40 p-3">
                   <div className="text-[12px] text-muted">Database Size</div>
                   <div className="text-[16px] font-semibold font-mono tabular-nums text-primary mt-1">
@@ -2150,17 +2233,17 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-border-subtle bg-elevated/35 p-4 space-y-3">
+              <div className="rounded-lg border border-border-subtle bg-elevated/35 p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="text-[14px] font-medium text-primary">Software Updates</div>
+                    <div className="text-[14px] font-medium text-primary">Software Updates &amp; Persistent Storage</div>
                     <div className="text-[12px] text-secondary mt-0.5">
                       {updaterConfigured
-                        ? 'Signed Tauri v2 updater connected to notrealsuryansh/Server-Hub.'
-                        : 'Checks GitHub Releases (notrealsuryansh/Server-Hub). Signed in-app updates activate once CI signing keys are configured.'}
+                        ? 'Signed Tauri v2 updater connected to notrealsuryansh/Server-Hub. Backups run automatically before install.'
+                        : 'Downloads releases from notrealsuryansh/Server-Hub into ~/.serverhub/updates/ with automatic pre-update backups.'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <a
                       href={updateStatus?.releaseUrl || GITHUB_RELEASES_URL}
                       target="_blank"
@@ -2172,14 +2255,74 @@ export function SettingsPage() {
                     </a>
                     <Button
                       size="xs"
+                      variant="outline"
+                      loading={creatingBackup}
+                      icon={<Database className="w-3.5 h-3.5" />}
+                      onClick={handleBackupNow}
+                    >
+                      Backup Now
+                    </Button>
+                    <Button
+                      size="xs"
                       variant="secondary"
                       loading={checkingUpdate}
-                      disabled={installingUpdate}
+                      disabled={installingUpdate || downloadingInstaller}
                       icon={<RefreshCw className="w-3.5 h-3.5" />}
                       onClick={handleCheckForUpdates}
                     >
                       Check for Updates
                     </Button>
+                  </div>
+                </div>
+
+                {/* Persistent ~/.serverhub info */}
+                <div className="rounded-md border border-border-subtle bg-panel/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <div className="min-w-0">
+                    <div className="text-muted text-[11px]">Persistent Data Folder (preserved across all updates)</div>
+                    <div className="font-mono text-primary truncate">{storage?.homeDir || '~/.serverhub'}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] text-muted tabular-nums">
+                      {backups.length} backup file{backups.length === 1 ? '' : 's'}
+                    </span>
+                    {isTauriRuntime() && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        icon={<FolderOpen className="w-3.5 h-3.5" />}
+                        onClick={handleOpenHomeFolder}
+                      >
+                        Open Folder
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Auto-check & Auto-install switches */}
+                <div className="divide-y divide-border-subtle rounded-md border border-border-subtle bg-panel/40 px-3.5">
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-primary">Auto-check for updates on launch</div>
+                      <div className="text-[11px] text-muted">Checks for new releases automatically in the desktop app.</div>
+                    </div>
+                    <Switch
+                      checked={Boolean(settings.general.autoCheckUpdates)}
+                      onChange={(checked) => patchSection('general', { autoCheckUpdates: checked })}
+                      ariaLabel="Auto-check for updates on launch"
+                    />
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-primary">Auto-backup, download &amp; install</div>
+                      <div className="text-[11px] text-muted">
+                        Saves ~/.serverhub backup, installs signed updates automatically, and relaunches ServerHub.
+                      </div>
+                    </div>
+                    <Switch
+                      checked={Boolean(settings.general.autoInstallUpdates)}
+                      onChange={(checked) => patchSection('general', { autoInstallUpdates: checked })}
+                      ariaLabel="Auto-backup, download and install updates"
+                    />
                   </div>
                 </div>
 
@@ -2246,7 +2389,7 @@ export function SettingsPage() {
                             )}
                           </div>
                         ) : (
-                          <span className="text-muted">Verified signature ready for installation and restart.</span>
+                          <span className="text-muted">Backs up ~/.serverhub first, installs verified update, and relaunches.</span>
                         )}
                         <Button
                           size="xs"
@@ -2255,10 +2398,64 @@ export function SettingsPage() {
                           icon={<Download className="w-3.5 h-3.5" />}
                           onClick={handleInstallUpdate}
                         >
-                          Download &amp; Install
+                          Backup, Download &amp; Install
                         </Button>
                       </div>
                     )}
+
+                    {updateStatus.status === 'available' && !updateStatus.canInstallInApp && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <span className="text-muted">
+                          Backs up ~/.serverhub and downloads installer to ~/.serverhub/updates/ with SHA-256 check.
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          loading={downloadingInstaller}
+                          icon={<Download className="w-3.5 h-3.5" />}
+                          onClick={handleDownloadInstaller}
+                        >
+                          Download Installer &amp; Backup
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {downloadedInstaller && (
+                  <div className="rounded-md border border-success/30 bg-success/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                    <div className="min-w-0">
+                      <div className="font-medium text-success">
+                        Installer ready: {downloadedInstaller.fileName} ({formatBytes(downloadedInstaller.sizeBytes)})
+                      </div>
+                      <div className="font-mono text-[11px] text-secondary truncate">
+                        {downloadedInstaller.filePath} {downloadedInstaller.sha256Verified ? '· SHA-256 verified' : ''}
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Download className="w-3.5 h-3.5" />}
+                      onClick={handleRunInstaller}
+                    >
+                      Run Installer
+                    </Button>
+                  </div>
+                )}
+
+                {backups.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-muted">Recent Backups (~/.serverhub/backups)</div>
+                    <div className="rounded-md border border-border-subtle divide-y divide-border-subtle max-h-32 overflow-y-auto bg-panel/40">
+                      {backups.slice(0, 6).map((b) => (
+                        <div key={b.filePath} className="px-3 py-1.5 flex items-center justify-between gap-3 text-[11px]">
+                          <span className="font-mono text-secondary truncate">{b.fileName}</span>
+                          <span className="font-mono text-muted shrink-0 tabular-nums">
+                            {formatBytes(b.sizeBytes)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

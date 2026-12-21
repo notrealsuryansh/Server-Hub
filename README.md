@@ -155,7 +155,15 @@ npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:3000`.
+Open `http://127.0.0.1:3000` (web/dev startup binds `127.0.0.1` by default, and the Tauri sidecar always stays localhost-only).
+
+To explicitly opt in to LAN access in web mode on a trusted network:
+
+```bash
+SERVERHUB_HOST=0.0.0.0 npm run dev
+# or with the production bundle:
+node server.mjs --host 0.0.0.0
+```
 
 ### 2. Docker / Docker Compose
 
@@ -163,7 +171,8 @@ Open `http://127.0.0.1:3000`.
 docker compose up --build -d
 ```
 
-- Web UI & API: `http://127.0.0.1:3000`
+- Web UI & API: `http://127.0.0.1:3000` (published on host loopback `127.0.0.1:3000:3000` by default; `SERVERHUB_HOST=0.0.0.0` is set inside the container so port forwarding and health checks work)
+- Explicit LAN opt-in (trusted networks only): `SERVERHUB_PUBLISH_HOST=0.0.0.0 docker compose up -d`
 - Persistent data volume: `/app/data` (`serverhub_data`)
 - Health check endpoint: `GET /api/health`
 

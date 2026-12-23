@@ -1,7 +1,6 @@
-use serde::Serialize;
-use std::net::TcpListener;
-#[cfg(not(debug_assertions))]
-use std::net::TcpStream;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -10,7 +9,7 @@ use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, State, WebviewWindow,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewWindow, WindowEvent,
 };
 use tauri_plugin_liquid_glass::LiquidGlassExt;
 #[cfg(target_os = "macos")]
@@ -44,6 +43,122 @@ struct NativeCommandResult {
     exit_code: i32,
     stdout: String,
     stderr: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct SavedWindowState {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    maximized: bool,
+}
+
+const SINGLE_INSTANCE_PORT: u16 = 47621;
+const SINGLE_INSTANCE_MSG: &[u8] = b"SERVERHUB_SINGLE_INSTANCE_FOCUS_V1\n";
+const SINGLE_INSTANCE_ACK: &[u8] = b"OK_SERVERHUB_V1\n";
+
+enum SingleInstanceLock {
+    Primary(TcpListener),
+    FocusedExisting,
+    Unavailable,
+}
+
+fn acquire_single_instance_lock() -> SingleInstanceLock {
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", SINGLE_INSTANCE_PORT)) {
+        return SingleInstanceLock::Primary(listener);
+    }
+    // Check if an existing ServerHub instance owns the port and ask it to focus.
+    if let Ok(mut stream) = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], SINGLE_INSTANCE_PORT)),
+        std::time::Duration::from_millis(600),
+    ) {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(600)));
+        if stream.write_all(SINGLE_INSTANCE_MSG).is_ok() {
+            let mut buf = [0u8; 32];
+            if let Ok(n) = stream.read(&mut buf) {
+                if buf[..n].starts_with(SINGLE_INSTANCE_ACK) {
+                    return SingleInstanceLock::FocusedExisting;
+                }
+            }
+        }
+    }
+    SingleInstanceLock::Unavailable
+}
+
+fn spawn_single_instance_listener(listener: TcpListener, app: AppHandle) {
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            if let Ok(mut stream) = incoming {
+                let mut buf = [0u8; 64];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if buf[..n].starts_with(SINGLE_INSTANCE_MSG) {
+                    let _ = stream.write_all(SINGLE_INSTANCE_ACK);
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn window_state_path(app: &AppHandle) -> std::path::PathBuf {
+    resolve_serverhub_home(app).join("window-state.json")
+}
+
+fn save_window_state(window: &WebviewWindow) {
+    let app = window.app_handle();
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let Ok(size) = window.outer_size() else { return };
+    let Ok(pos) = window.outer_position() else { return };
+    if size.width < 960 || size.height < 600 {
+        return;
+    }
+    let state = SavedWindowState {
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+        maximized,
+    };
+    let target = window_state_path(&app);
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&state) {
+        let _ = std::fs::write(target, json);
+    }
+}
+
+fn restore_window_state(window: &WebviewWindow) {
+    let target = window_state_path(&window.app_handle());
+    let Ok(raw) = std::fs::read_to_string(target) else {
+        let _ = window.center();
+        return;
+    };
+    let Ok(state) = serde_json::from_str::<SavedWindowState>(&raw) else {
+        let _ = window.center();
+        return;
+    };
+    if state.width >= 960 && state.height >= 600 && state.width <= 12000 && state.height <= 8000 {
+        let _ = window.set_size(PhysicalSize::new(state.width, state.height));
+        if state.x > -4000 && state.x < 16000 && state.y > -4000 && state.y < 10000 {
+            let _ = window.set_position(PhysicalPosition::new(state.x, state.y));
+        } else {
+            let _ = window.center();
+        }
+        if state.maximized {
+            let _ = window.maximize();
+        }
+    } else {
+        let _ = window.center();
+    }
 }
 
 fn pick_available_port() -> u16 {
@@ -121,6 +236,15 @@ fn window_close_or_hide(window: WebviewWindow, hide_to_tray: bool) -> Result<(),
     } else {
         window.close().map_err(|e| e.to_string())
     }
+}
+
+#[tauri::command]
+fn show_main_window(window: WebviewWindow) -> Result<(), String> {
+    if !window.is_visible().unwrap_or(false) {
+        window.show().map_err(|e| e.to_string())?;
+    }
+    let _ = window.set_focus();
+    Ok(())
 }
 
 #[tauri::command]
@@ -239,6 +363,35 @@ fn open_serverhub_home(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn open_updates_folder(app: AppHandle) -> Result<String, String> {
+    let updates_dir = resolve_serverhub_home(&app).join("updates");
+    std::fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("Failed to create updates directory: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&updates_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&updates_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&updates_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    Ok(updates_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn launch_downloaded_installer(path: String, app: AppHandle) -> Result<(), String> {
     let updates_dir = resolve_serverhub_home(&app).join("updates");
     let canonical_updates = std::fs::canonicalize(&updates_dir)
@@ -275,10 +428,27 @@ fn launch_downloaded_installer(path: String, app: AppHandle) -> Result<(), Strin
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open")
-            .arg(&canonical_file)
-            .spawn()
-            .map_err(|e| format!("Failed to open Linux installer: {e}"))?;
+        let ext = canonical_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "appimage" {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&canonical_file) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&canonical_file, perms);
+            }
+            Command::new(&canonical_file)
+                .spawn()
+                .map_err(|e| format!("Failed to launch AppImage: {e}"))?;
+        } else {
+            Command::new("xdg-open")
+                .arg(&canonical_file)
+                .spawn()
+                .map_err(|e| format!("Failed to open Linux installer: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -305,6 +475,12 @@ fn shutdown_sidecar(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let single_instance_listener = match acquire_single_instance_lock() {
+        SingleInstanceLock::Primary(listener) => Some(listener),
+        SingleInstanceLock::FocusedExisting => return,
+        SingleInstanceLock::Unavailable => None,
+    };
+
     let sidecar_port = if cfg!(debug_assertions) {
         3000
     } else {
@@ -322,7 +498,33 @@ pub fn run() {
         .manage(UpdaterState {
             configured: AtomicBool::new(false),
         })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(wv) = window.app_handle().get_webview_window("main") {
+                        save_window_state(&wv);
+                        let _ = wv.hide();
+                    }
+                    api.prevent_close();
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(wv) = window.app_handle().get_webview_window("main") {
+                        save_window_state(&wv);
+                    }
+                }
+                _ => {}
+            }
+        })
         .setup(move |app| {
+            if let Some(listener) = single_instance_listener {
+                spawn_single_instance_listener(listener, app.handle().clone());
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                restore_window_state(&window);
+            }
             #[cfg(desktop)]
             if has_updater_pubkey(app.handle()) {
                 match app.handle().plugin(tauri_plugin_updater::Builder::new().build()) {
@@ -342,7 +544,7 @@ pub fn run() {
                     let _ = app.liquid_glass().set_effect(
                         &window,
                         LiquidGlassConfig {
-                            enabled: true,
+                            enabled: false,
                             corner_radius: 24.0,
                             tint_color: None,
                             variant: GlassMaterialVariant::Clear,
@@ -404,11 +606,15 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
                     }
                     "quit" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            save_window_state(&w);
+                        }
                         shutdown_sidecar(app);
                         app.exit(0);
                     }
@@ -423,6 +629,7 @@ pub fn run() {
                     {
                         let app = tray.app_handle();
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -434,6 +641,18 @@ pub fn run() {
             }
 
             tray_builder.build(app)?;
+
+            // Safety fallback: ensure main window never stays hidden if JS fails to invoke show_main_window.
+            let reveal_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                if let Some(w) = reveal_handle.get_webview_window("main") {
+                    if !w.is_visible().unwrap_or(false) {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            });
 
             Ok(())
         })
@@ -449,7 +668,9 @@ pub fn run() {
             ping_native_bridge,
             is_updater_configured,
             open_serverhub_home,
-            launch_downloaded_installer
+            open_updates_folder,
+            launch_downloaded_installer,
+            show_main_window
         ])
         .build(tauri::generate_context!())
         .expect("error while building ServerHub Tauri application");

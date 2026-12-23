@@ -15,11 +15,13 @@
     "windows": [
       {
         "title": "ServerHub",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 360,
-        "minHeight": 480,
+        "width": 1200,
+        "height": 760,
+        "minWidth": 960,
+        "minHeight": 600,
         "center": true,
+        "visible": false,
+        "backgroundColor": "#0a0a0c",
         "resizable": true,
         "decorations": false,
         "transparent": true
@@ -32,6 +34,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
+    "publisher": "Suryansh Mishra",
+    "copyright": "Copyright © 2026 ServerHub",
+    "shortDescription": "Universal local-first desktop server manager",
+    "longDescription": "Manage local dev servers, processes, live logs, ports, telemetry, remote SSH hosts, and Docker stacks from one native desktop console.",
+    "homepage": "https://github.com/notrealsuryansh/Server-Hub",
     "createUpdaterArtifacts": false,
     "externalBin": [
       "binaries/serverhub-backend"
@@ -42,6 +50,25 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "both",
+        "installerIcon": "icons/icon.ico",
+        "languages": [
+          "English"
+        ],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    }
   }
 }

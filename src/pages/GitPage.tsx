@@ -546,9 +546,9 @@ export function GitPage() {
             <span className="text-[13px] text-secondary truncate max-w-md">{status.commitMessage}</span>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[12px] font-mono tabular-nums">
-            <span className="text-emerald-400">{status.stagedCount} staged</span>
-            <span className="text-amber-400">{status.unstagedCount} modified</span>
-            <span className="text-sky-400">{status.untrackedCount} untracked</span>
+            <span className="text-emerald-700 dark:text-emerald-400">{status.stagedCount} staged</span>
+            <span className="text-amber-700 dark:text-amber-400">{status.unstagedCount} modified</span>
+            <span className="text-sky-700 dark:text-sky-400">{status.untrackedCount} untracked</span>
             {status.conflictedCount > 0 && (
               <span className="text-error">{status.conflictedCount} conflicted</span>
             )}
@@ -682,7 +682,7 @@ export function GitPage() {
                             onClick={() => setSelectedFile(f)}
                             className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
                           >
-                            <span className="font-mono text-emerald-400 shrink-0">{f.indexStatus}</span>
+                            <span className="font-mono text-emerald-700 dark:text-emerald-400 shrink-0">{f.indexStatus}</span>
                             <span className="font-mono truncate">{f.path}</span>
                           </button>
                           <button
@@ -733,8 +733,8 @@ export function GitPage() {
                                 f.conflicted
                                   ? 'text-error'
                                   : f.untracked
-                                  ? 'text-sky-400'
-                                  : 'text-amber-400'
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-amber-700 dark:text-amber-400'
                               }`}
                             >
                               {f.untracked ? '??' : f.worktreeStatus || f.indexStatus}
@@ -754,7 +754,7 @@ export function GitPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleResolveConflict(f.path, 'theirs')}
-                                  className="apple-btn apple-btn-outline px-1.5 py-0.5 rounded-md text-sky-400 text-[10px] font-mono cursor-pointer"
+                                  className="apple-btn apple-btn-outline px-1.5 py-0.5 rounded-md text-sky-700 dark:text-sky-400 text-[10px] font-mono cursor-pointer"
                                 >
                                   Theirs
                                 </button>
@@ -765,7 +765,7 @@ export function GitPage() {
                               title="Stage file"
                               aria-label={`Stage ${f.path}`}
                               onClick={() => handleStage([f.path])}
-                              className="apple-btn apple-btn-ghost p-1 rounded-md text-muted hover:text-emerald-400 cursor-pointer"
+                              className="apple-btn apple-btn-ghost p-1 rounded-md text-muted hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
@@ -903,11 +903,11 @@ export function GitPage() {
                           key={i}
                           className={`px-2 whitespace-pre-wrap break-all rounded-sm ${
                             line.startsWith('+') && !line.startsWith('+++')
-                              ? 'bg-emerald-500/12 text-emerald-300'
+                              ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
                               : line.startsWith('-') && !line.startsWith('---')
-                              ? 'bg-rose-500/12 text-rose-300'
+                              ? 'bg-rose-500/12 text-rose-800 dark:text-rose-300'
                               : line.startsWith('@@')
-                              ? 'text-sky-400 bg-sky-500/10 my-1'
+                              ? 'text-sky-700 dark:text-sky-400 bg-sky-500/10 my-1'
                               : 'text-secondary'
                           }`}
                         >
@@ -922,9 +922,9 @@ export function GitPage() {
                           <div
                             className={`flex gap-2 px-2 py-0.5 ${
                               row.kind === 'del'
-                                ? 'bg-rose-500/12 text-rose-300'
+                                ? 'bg-rose-500/12 text-rose-800 dark:text-rose-300'
                                 : row.kind === 'meta'
-                                ? 'bg-sky-500/10 text-sky-400'
+                                ? 'bg-sky-500/10 text-sky-700 dark:text-sky-400'
                                 : 'text-secondary'
                             }`}
                           >
@@ -934,9 +934,9 @@ export function GitPage() {
                           <div
                             className={`flex gap-2 px-2 py-0.5 ${
                               row.kind === 'add'
-                                ? 'bg-emerald-500/12 text-emerald-300'
+                                ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300'
                                 : row.kind === 'meta'
-                                ? 'bg-sky-500/10 text-sky-400'
+                                ? 'bg-sky-500/10 text-sky-700 dark:text-sky-400'
                                 : 'text-secondary'
                             }`}
                           >
@@ -1348,7 +1348,7 @@ export function GitPage() {
                             </span>
                           )}
                           {wt.linkedServerId && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] font-mono">
                               Server :{wt.linkedServerPort || 'auto'}
                             </span>
                           )}

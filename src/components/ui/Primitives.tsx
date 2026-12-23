@@ -55,7 +55,7 @@ export function Button({
       className={`apple-btn inline-flex items-center justify-center font-medium whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 disabled:pointer-events-none cursor-pointer ${sizeClass} ${variantClass} ${className}`}
       {...props}
     >
-      {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : icon ? <span className="shrink-0 flex items-center">{icon}</span> : null}
+      {loading ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : icon ? <span className="shrink-0 flex items-center">{icon}</span> : null}
       {children}
     </button>
   );
@@ -120,7 +120,7 @@ export function SearchField({
 }: SearchFieldProps) {
   return (
     <div className={`relative flex items-center ${className}`}>
-      <Search className="w-4 h-4 text-muted absolute left-3.5 pointer-events-none z-10" />
+      <Search className="w-[17px] h-[17px] text-muted absolute left-3.5 pointer-events-none z-10" />
       <input
         ref={inputRef}
         type="text"
@@ -128,7 +128,7 @@ export function SearchField({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`h-9 w-full rounded-full liquid-glass-search-well pl-9 ${
+        className={`h-9 w-full rounded-full liquid-glass-search-well pl-10 ${
           value || shortcut ? 'pr-16' : 'pr-3.5'
         } text-[13px] text-primary placeholder:text-muted transition-colors focus:outline-none focus:border-accent ${
           mono ? 'font-mono' : ''
@@ -141,7 +141,7 @@ export function SearchField({
           aria-label="Clear search"
           className="apple-btn apple-btn-ghost absolute right-2 p-1 rounded-full text-muted hover:text-primary cursor-pointer"
         >
-          <X className="w-3.5 h-3.5" />
+          <X className="w-4 h-4" />
         </button>
       ) : shortcut ? (
         <kbd className="absolute right-2.5 px-2 py-0.5 text-[11px] font-mono text-muted bg-elevated/80 border border-border-subtle rounded-full pointer-events-none">
@@ -303,13 +303,13 @@ export function Checkbox({ checked, onChange, label, disabled = false, ariaLabel
       className="inline-flex items-center gap-2 text-[13px] text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer"
     >
       <span
-        className={`apple-checkbox w-4 h-4 rounded-[5px] flex items-center justify-center border shrink-0 ${
+        className={`apple-checkbox w-[18px] h-[18px] rounded-[5px] flex items-center justify-center border shrink-0 ${
           checked
             ? 'bg-[var(--accent-fill)] border-transparent text-[var(--accent-contrast)] shadow-sm'
-            : 'bg-elevated border-border-strong text-transparent hover:border-secondary'
+            : 'bg-surface dark:bg-elevated border-border-strong text-transparent hover:border-secondary'
         }`}
       >
-        <Check className="w-3 h-3 stroke-[2.6]" />
+        <Check className="w-3.5 h-3.5 stroke-[2.8]" />
       </span>
       {label && <span>{label}</span>}
     </button>
@@ -336,11 +336,11 @@ export function Switch({ checked, onChange, disabled = false, label, ariaLabel }
       className={`apple-btn relative inline-flex h-[24px] w-11 shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
         checked
           ? 'bg-[var(--accent-fill)] border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
-          : 'bg-[var(--glass-pill-bg)] border-[var(--glass-border)]'
+          : 'bg-[var(--switch-off-bg)] border-[var(--switch-off-border)]'
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-gradient-to-b from-white to-white/90 shadow-[0_2px_6px_rgba(0,0,0,0.32),inset_0_1px_0_#ffffff] transition-transform duration-150 ${
+        className={`pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_4px_rgba(15,23,42,0.28)] transition-transform duration-150 ${
           checked ? 'translate-x-[22px]' : 'translate-x-[2px]'
         }`}
       />
@@ -463,7 +463,7 @@ export function StatusIndicator({
   const Icon = cfg.Icon;
   return (
     <span className={`inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap ${cfg.color}`}>
-      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
       <span>{cfg.text}</span>
     </span>
   );
@@ -484,7 +484,7 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center text-center rounded-xl border border-border-subtle bg-surface px-6 py-14">
-      <div className="w-11 h-11 rounded-xl bg-elevated border border-border-subtle flex items-center justify-center text-secondary mb-4">
+      <div className="w-12 h-12 rounded-2xl bg-elevated border border-border-subtle flex items-center justify-center text-secondary mb-4">
         {icon}
       </div>
       <h3 className="text-[16px] font-semibold text-primary mb-1.5">{title}</h3>

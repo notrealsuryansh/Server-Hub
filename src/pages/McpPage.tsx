@@ -397,7 +397,7 @@ export function McpPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Gateway Status</span>
-              <Blocks className="w-4 h-4 text-accent" />
+              <Blocks className="w-5 h-5 text-accent" />
             </div>
             <StatusIndicator
               status={config?.enabled ? 'online' : 'stopped'}
@@ -409,7 +409,7 @@ export function McpPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>MCP Capabilities</span>
-              <TerminalIcon className="w-4 h-4 text-sky-400" />
+              <TerminalIcon className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
               {tools.length} tools
@@ -422,7 +422,7 @@ export function McpPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Authentication</span>
-              <KeyRound className="w-4 h-4 text-amber-400" />
+              <KeyRound className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             </div>
             <div className="text-[18px] font-semibold text-primary">
               {config?.requireAuth ? 'Bearer Token' : 'Open Local'}
@@ -435,7 +435,7 @@ export function McpPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>AI Activity</span>
-              <Shield className="w-4 h-4 text-emerald-400" />
+              <Shield className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
               {logs.length}

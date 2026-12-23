@@ -1,6 +1,10 @@
 import { ServerFormDialog, ImportConfigDialog } from './components/modals/ServerModals';
+import { UpdateWizardDialog } from './components/modals/UpdateWizardDialog';
 import { AppShell } from './components/shell/AppShell';
 import { CommandPalette } from './components/shell/CommandPalette';
+import { DesktopContextMenu } from './components/shell/DesktopContextMenu';
+import { SplashScreen } from './components/shell/SplashScreen';
+import { LiquidGlassSvgFilters } from './components/ui/LiquidGlass';
 import { ToastProvider } from './components/ui/Toast';
 import { ServerHubProvider, useServerHub } from './context/ServerHubContext';
 import { AlertsPage } from './pages/AlertsPage';
@@ -14,6 +18,7 @@ import { GroupsPage } from './pages/GroupsPage';
 import { LogsPage } from './pages/LogsPage';
 import { McpPage } from './pages/McpPage';
 import { MetricsPage } from './pages/MetricsPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { PortsPage } from './pages/PortsPage';
 import { ProcessesPage } from './pages/ProcessesPage';
 import { RemoteServersPage } from './pages/RemoteServersPage';
@@ -24,6 +29,9 @@ import { TerminalPage } from './pages/TerminalPage';
 function ActiveRouteView() {
   const {
     route,
+    notFoundPath,
+    loading,
+    settings,
     addServerModalOpen,
     setAddServerModalOpen,
     importConfigModalOpen,
@@ -31,6 +39,9 @@ function ActiveRouteView() {
   } = useServerHub();
 
   const renderPage = () => {
+    if (notFoundPath) {
+      return <NotFoundPage path={notFoundPath} />;
+    }
     switch (route) {
       case 'dashboard':
         return <DashboardPage />;
@@ -73,6 +84,7 @@ function ActiveRouteView() {
 
   return (
     <>
+      {settings.appearance.glassEffects && <LiquidGlassSvgFilters />}
       <AppShell>{renderPage()}</AppShell>
       <CommandPalette />
       <ServerFormDialog
@@ -83,6 +95,9 @@ function ActiveRouteView() {
         open={importConfigModalOpen}
         onClose={() => setImportConfigModalOpen(false)}
       />
+      <UpdateWizardDialog />
+      <DesktopContextMenu />
+      <SplashScreen ready={!loading} />
     </>
   );
 }

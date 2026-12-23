@@ -23,6 +23,7 @@ const PROBES: RuntimeProbeSpec[] = [
   { id: 'dotnet', label: '.NET', binary: 'dotnet', args: ['--version'] },
   { id: 'ruby', label: 'Ruby', binary: 'ruby', args: ['-v'] },
   { id: 'ollama', label: 'Ollama', binary: 'ollama', args: ['--version'] },
+  { id: 'llama-cpp', label: 'llama.cpp', binary: 'llama-server', args: ['--version'] },
   { id: 'redis', label: 'Redis', binary: 'redis-server', args: ['--version'] },
   { id: 'postgres', label: 'PostgreSQL', binary: 'psql', args: ['--version'] },
   { id: 'mysql', label: 'MySQL', binary: 'mysql', args: ['--version'] },

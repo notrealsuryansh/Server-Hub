@@ -188,6 +188,48 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/configure-tauri-updater.mjs --target "${{ matrix.target }}" --repo "${{ github.repository }}" --github-output "$env:GITHUB_OUTPUT"
 
+      - name: Configure Windows PFX code signing
+        id: win_signing
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfxOut = Join-Path $env:RUNNER_TEMP 'serverhub-signing.pfx'
+          $cfgOut = 'src-tauri/tauri.windows-signing.json'
+          if ($env:WINDOWS_CERTIFICATE -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            $bytes = [System.Convert]::FromBase64String($env:WINDOWS_CERTIFICATE.Trim())
+            [System.IO.File]::WriteAllBytes($pfxOut, $bytes)
+            $env:WINDOWS_PFX_PATH = $pfxOut
+
+            # Sign embedded sidecar binary before bundling so inner binaries are signed too.
+            Get-ChildItem -Path 'src-tauri/binaries' -Filter 'serverhub-backend-*.exe' -ErrorAction SilentlyContinue | ForEach-Object {
+              & pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/sign-windows-pfx.ps1 -FilePath $_.FullName
+            }
+
+            $signScript = (Resolve-Path 'scripts/sign-windows-pfx.ps1').Path
+            $overlay = @{
+              bundle = @{
+                windows = @{
+                  signCommand = "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$signScript`" -FilePath `"%1`""
+                }
+              }
+            } | ConvertTo-Json -Depth 5
+            [System.IO.File]::WriteAllText((Resolve-Path '.').Path + '\' + $cfgOut, $overlay)
+
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "pfx_path=$pfxOut" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "config_arg=--config $cfgOut" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Windows PFX code signing enabled."
+          } else {
+            if (Test-Path $cfgOut) { Remove-Item -Force $cfgOut }
+            Write-Host "::warning::WINDOWS_CERTIFICATE / WINDOWS_CERTIFICATE_PASSWORD secrets not configured — building unsigned Windows installers."
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "pfx_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "config_arg=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       - name: Build Tauri v2 desktop installers
         uses: tauri-apps/tauri-action@v0
         env:
@@ -197,8 +239,43 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           TAURI_SIGNING_PRIVATE_KEY: ${{ steps.updater.outputs.signing_enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ steps.updater.outputs.signing_enabled == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          WINDOWS_PFX_PATH: ${{ steps.win_signing.outputs.pfx_path }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         with:
-          args: ${{ steps.updater.outputs.tauri_args }}
+          args: ${{ format('{0} {1}', steps.updater.outputs.tauri_args, steps.win_signing.outputs.config_arg) }}
+
+      - name: Verify Windows Authenticode signatures
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        env:
+          WIN_SIGNING_ENABLED: ${{ steps.win_signing.outputs.enabled }}
+        run: |
+          $files = Get-ChildItem -Path 'src-tauri/target' -Include '*.exe','*.msi' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\release\\bundle\\' }
+          if (-not $files) {
+            Write-Host "::warning::No Windows bundle installers found to inspect."
+            exit 0
+          }
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file.FullName
+            Write-Host "$($file.Name) -> Status: $($sig.Status), Timestamp: $($sig.TimeStamperCertificate.Subject)"
+            if ($env:WIN_SIGNING_ENABLED -eq 'true') {
+              if ($sig.Status -ne 'Valid') {
+                throw "Authenticode signature invalid ($($sig.Status)) on $($file.FullName)"
+              }
+              if (-not $sig.TimeStamperCertificate) {
+                throw "Missing RFC3161 timestamp signature on $($file.FullName)"
+              }
+            }
+          }
+
+      - name: Clean up temporary Windows PFX files
+        if: always() && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $pfxOut = Join-Path $env:RUNNER_TEMP 'serverhub-signing.pfx'
+          if (Test-Path $pfxOut) { Remove-Item -Force $pfxOut }
+          if (Test-Path 'src-tauri/tauri.windows-signing.json') { Remove-Item -Force 'src-tauri/tauri.windows-signing.json' }
 
       - name: Upload built desktop installers
         uses: actions/upload-artifact@v4

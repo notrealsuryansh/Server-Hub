@@ -131,6 +131,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     startServer,
     stopServer,
     restartServer,
+    updateStatus,
+    openUpdateWizard,
+    notFoundPath,
+    loading,
   } = useServerHub();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -288,12 +292,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const desktopSidebarWidth = useMemo(() => {
-    if (sidebarCollapsed) return 68;
-    const maxForViewport = viewportWidth < 960 ? 204 : viewportWidth < 1160 ? 228 : 300;
+    if (sidebarCollapsed) return 72;
+    const maxForViewport = viewportWidth < 960 ? 204 : 280;
     if (customSidebarWidth) return Math.min(customSidebarWidth, maxForViewport);
-    if (settings.appearance.sidebarWidth === 'compact') return Math.min(216, maxForViewport);
-    if (settings.appearance.sidebarWidth === 'wide') return Math.min(264, maxForViewport);
-    return Math.min(236, maxForViewport);
+    if (settings.appearance.sidebarWidth === 'compact') return Math.min(210, maxForViewport);
+    if (settings.appearance.sidebarWidth === 'wide') return Math.min(260, maxForViewport);
+    return Math.min(230, maxForViewport);
   }, [customSidebarWidth, settings.appearance.sidebarWidth, sidebarCollapsed, viewportWidth]);
 
   const filteredSections = useMemo(() => {
@@ -361,11 +365,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             }}
             className="flex items-center gap-2 text-left cursor-pointer min-w-0 rounded-lg px-1 py-0.5 focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <span className="w-6 h-6 rounded-lg bg-[var(--accent-fill)]/20 border border-[var(--accent)]/40 flex items-center justify-center text-[var(--accent-text)] shrink-0">
-              <Server className="w-3.5 h-3.5" />
+            <span className="w-7 h-7 rounded-lg bg-[var(--accent-fill)]/15 border border-[var(--accent)]/35 flex items-center justify-center text-[var(--accent-text)] shrink-0">
+              <Server className="w-4 h-4" />
             </span>
             {!collapsed && (
-              <span className="text-[15px] font-bold tracking-tight text-primary truncate">
+              <span className="text-[15.5px] font-bold tracking-tight text-primary truncate">
                 ServerHub
               </span>
             )}
@@ -376,7 +380,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {!collapsed && (
           <div className="px-3 pb-2">
             <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-muted absolute left-3 pointer-events-none" />
+              <Search className="w-4 h-4 text-muted absolute left-3 pointer-events-none" />
               <input
                 type="text"
                 aria-label="Filter navigation"
@@ -392,7 +396,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   }
                 }}
                 placeholder="Search"
-                className="h-8 w-full rounded-full liquid-glass-search-well pl-8 pr-7 text-[12.5px] text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                className="h-8.5 w-full rounded-full liquid-glass-search-well pl-9 pr-7 text-[12.5px] text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
               />
               {sidebarFilter && (
                 <button
@@ -401,7 +405,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   aria-label="Clear navigation filter"
                   className="absolute right-2.5 p-0.5 rounded-full text-muted hover:text-primary cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -409,7 +413,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Collapsible Grouped Navigation */}
-        <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto px-2.5 pb-1.5 space-y-1.5">
+        <nav aria-label="Primary Navigation" className="flex-1 min-h-0 overflow-y-auto px-2.5 pb-1.5 space-y-1.5">
           {!collapsed && !sidebarFilter && pinnedItems.length > 0 && (
             <div className="space-y-0.5 pb-1 border-b border-border-subtle/70">
               <div className="w-full flex items-center justify-between px-2.5 py-0.5 text-[11px] font-semibold text-muted">
@@ -418,16 +422,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               {pinnedItems.map((item) => {
                 const Icon = item.icon;
-                const active = route === item.id;
+                const active = !notFoundPath && route === item.id;
                 const badge = getBadgeCount(item.id);
                 return (
                   <div
                     key={`pinned-${item.id}`}
-                    className={`group/nav apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 ${
+                    className={`group/nav apple-btn w-full h-[32px] flex items-center rounded-xl transition-colors duration-150 ${
                       active
                         ? glassEnabled
                           ? 'liquid-glass-active-pill text-primary font-semibold'
-                          : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                          : 'bg-elevated text-primary border border-border-subtle font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
                         : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
                     }`}
                   >
@@ -440,7 +444,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       className="flex-1 h-full flex items-center gap-2.5 min-w-0 pl-2.5 pr-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded-l-xl"
                     >
                       <Icon
-                        className={`w-[17px] h-[17px] shrink-0 ${
+                        className={`w-[19px] h-[19px] shrink-0 ${
                           active ? 'text-[var(--accent-text)]' : 'text-secondary'
                         }`}
                       />
@@ -465,7 +469,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         aria-label={`Unpin ${item.label}`}
                         className="opacity-0 group-hover/nav:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-[var(--accent-text)] hover:text-primary transition-opacity cursor-pointer"
                       >
-                        <Pin className="w-3 h-3 fill-current" />
+                        <Pin className="w-3.5 h-3.5 fill-current" />
                       </button>
                     </div>
                   </div>
@@ -487,7 +491,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   >
                     <span>{section.label}</span>
                     <ChevronDown
-                      className={`w-3 h-3 transition-transform duration-150 ${
+                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
                         isSecCollapsed ? '-rotate-90' : ''
                       }`}
                     />
@@ -497,7 +501,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {(!isSecCollapsed || collapsed) &&
                   section.items.map((item) => {
                     const Icon = item.icon;
-                    const active = route === item.id;
+                    const active = !notFoundPath && route === item.id;
                     const badge = getBadgeCount(item.id);
                     const isPinned = (settings.appearance.pinnedRoutes || []).includes(item.id);
                     if (collapsed) {
@@ -510,16 +514,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             if (isMobile) setMobileMenuOpen(false);
                           }}
                           title={item.label}
-                          className={`apple-btn w-full h-[27px] flex items-center justify-center px-0 rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+                          className={`apple-btn w-full h-[34px] flex items-center justify-center px-0 rounded-xl transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
                             active
                               ? glassEnabled
                                 ? 'liquid-glass-active-pill text-primary font-semibold'
-                                : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                                : 'bg-elevated text-primary border border-border-subtle font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
                               : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
                           }`}
                         >
                           <Icon
-                            className={`w-[17px] h-[17px] shrink-0 ${
+                            className={`w-[20px] h-[20px] shrink-0 ${
                               active ? 'text-[var(--accent-text)]' : 'text-secondary'
                             }`}
                           />
@@ -529,11 +533,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     return (
                       <div
                         key={item.id}
-                        className={`group/nav apple-btn w-full h-[27px] flex items-center rounded-xl transition-colors duration-150 ${
+                        className={`group/nav apple-btn w-full h-[32px] flex items-center rounded-xl transition-colors duration-150 ${
                           active
                             ? glassEnabled
                               ? 'liquid-glass-active-pill text-primary font-semibold'
-                              : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                              : 'bg-elevated text-primary border border-border-subtle font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
                             : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
                         }`}
                       >
@@ -546,7 +550,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           className="flex-1 h-full flex items-center gap-2.5 min-w-0 pl-2.5 pr-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-accent rounded-l-xl"
                         >
                           <Icon
-                            className={`w-[17px] h-[17px] shrink-0 ${
+                            className={`w-[19px] h-[19px] shrink-0 ${
                               active ? 'text-[var(--accent-text)]' : 'text-secondary'
                             }`}
                           />
@@ -575,7 +579,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                 : 'opacity-0 group-hover/nav:opacity-100 focus-visible:opacity-100 text-muted hover:text-primary'
                             }`}
                           >
-                            <Pin className={`w-3 h-3 ${isPinned ? 'fill-current' : ''}`} />
+                            <Pin className={`w-3.5 h-3.5 ${isPinned ? 'fill-current' : ''}`} />
                           </button>
                         </div>
                       </div>
@@ -592,13 +596,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 openCommandPalette(sidebarFilter.trim());
                 if (isMobile) setMobileMenuOpen(false);
               }}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[12px] font-medium text-[var(--accent-text)] bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[12px] font-medium text-[var(--accent-text)] bg-elevated/70 hover:bg-elevated border border-border-subtle transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-2 truncate">
-                <Search className="w-3.5 h-3.5 shrink-0" />
+                <Search className="w-4 h-4 shrink-0" />
                 <span className="truncate">Search all for "{sidebarFilter.trim()}"</span>
               </span>
-              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              <ChevronRight className="w-4 h-4 shrink-0" />
             </button>
           )}
         </nav>
@@ -612,31 +616,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               if (isMobile) setMobileMenuOpen(false);
             }}
             title={collapsed ? 'Settings' : undefined}
-            className={`apple-btn w-full h-8 flex items-center rounded-xl transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
+            className={`apple-btn w-full h-9 flex items-center rounded-xl transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ${
               collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
             } ${
               route === 'settings'
                 ? glassEnabled
                   ? 'liquid-glass-active-pill text-primary font-semibold'
-                  : 'bg-elevated text-primary border border-border-subtle font-semibold'
+                  : 'bg-elevated text-primary border border-border-subtle font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
                 : 'apple-btn-ghost text-secondary hover:text-primary border border-transparent'
             }`}
           >
             <Settings
-              className={`w-[17px] h-[17px] shrink-0 ${
+              className={`w-[19px] h-[19px] shrink-0 ${
                 route === 'settings' ? 'text-[var(--accent-text)]' : 'text-secondary'
               }`}
             />
-            {!collapsed && <span className="text-[13px] font-medium">Settings</span>}
+            {!collapsed && <span className="text-[13px] font-medium truncate">Settings</span>}
+            {!collapsed && updateStatus?.status === 'available' && (
+              <span
+                className="ml-auto inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--accent-fill)]/20 text-[var(--accent-text)] shrink-0"
+                title={`Update v${updateStatus.latestVersion} available`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+                Upd
+              </span>
+            )}
           </button>
 
           {!collapsed && (
-            <div className="rounded-2xl border border-border-subtle/75 bg-elevated/45 px-3 py-2 space-y-1.5">
+            <div className="rounded-2xl border border-border-subtle bg-surface/80 dark:bg-elevated/45 px-3 py-2.5 space-y-1.5">
               <div className="flex items-center justify-between text-[12px]">
                 <span className="font-medium text-primary">Host System</span>
                 <span className="inline-flex items-center gap-1 text-[11px] text-secondary">
                   <Activity
-                    className={`w-3.5 h-3.5 ${
+                    className={`w-4 h-4 ${
                       streamConnected ? 'text-success' : 'text-warning'
                     }`}
                     aria-hidden="true"
@@ -652,7 +665,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {metrics ? `${metrics.cpuPercent.toFixed(0)}%` : '—'}
                   </span>
                 </div>
-                <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
+                <div className="h-1.5 rounded-full bg-[var(--bar-track)] overflow-hidden">
                   <div
                     className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300"
                     style={{ transform: `scaleX(${Math.min(100, metrics?.cpuPercent || 0) / 100})` }}
@@ -665,9 +678,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {metrics ? `${metrics.ramPercent.toFixed(0)}%` : '—'}
                   </span>
                 </div>
-                <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
+                <div className="h-1.5 rounded-full bg-[var(--bar-track)] overflow-hidden">
                   <div
-                    className="h-full w-full origin-left rounded-full bg-sky-400 transition-transform duration-300"
+                    className="h-full w-full origin-left rounded-full bg-sky-500 dark:bg-sky-400 transition-transform duration-300"
                     style={{ transform: `scaleX(${Math.min(100, metrics?.ramPercent || 0) / 100})` }}
                   />
                 </div>
@@ -710,7 +723,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 md:hidden bg-black/65 flex p-2.5"
+          className="fixed inset-0 z-40 md:hidden bg-slate-900/35 dark:bg-black/65 flex p-2.5"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setMobileMenuOpen(false);
           }}
@@ -719,227 +732,266 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Main Content Canvas (Borderless pure surface; floating Liquid Glass controls hover above top & bottom) */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden relative bg-transparent">
-        <main className="flex-1 min-w-0 overflow-y-auto relative">
-          {/* Floating Liquid Glass Top Controls — discrete specular capsules without a hard toolbar box */}
-          <header
-            data-tauri-drag-region="true"
-            onDoubleClick={(e) => {
-              const target = e.target as HTMLElement;
-              if (target.closest('button') || target.closest('[data-tauri-drag-region="false"]')) return;
-              handleWindowToggleMaximize();
-            }}
-            className={`sticky top-0 z-20 pointer-events-none flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-4 md:px-6 pt-2.5 pb-2 select-none ${
-              glassEnabled ? 'liquid-glass-top-edge' : 'bg-app/95 border-b border-border-subtle'
-            }`}
+      {/* Main Content Canvas (Fixed draggable titlebar above scrollable content viewport) */}
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden relative bg-transparent">
+        <header
+          data-tauri-drag-region="true"
+          onDoubleClick={(e) => {
+            const target = e.target as HTMLElement;
+            if (target.closest('button') || target.closest('[data-tauri-drag-region="false"]')) return;
+            handleWindowToggleMaximize();
+          }}
+          className={`desktop-titlebar shrink-0 z-20 flex items-center justify-between gap-2 px-3 sm:px-3.5 h-[42px] select-none overflow-hidden ${
+            glassEnabled ? 'liquid-glass-top-edge' : 'bg-sidebar border-b border-border-subtle'
+          }`}
+        >
+          <div
+            data-tauri-drag-region="false"
+            className="desktop-no-drag flex items-center gap-2 shrink-0 min-w-0"
           >
-            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {windowControlStyle === 'macos' && (sidebarCollapsed || viewportWidth < 768) && (
-                <div className="flex items-center pr-0.5 sm:pr-1">
-                  <TrafficLightControls
-                    windowFocused={windowFocused}
-                    onClose={handleWindowClose}
-                    onMinimize={handleWindowMinimize}
-                    onMaximize={handleWindowToggleMaximize}
-                  />
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen((o) => !o)}
-                aria-label="Toggle navigation menu"
-                className={`md:hidden w-9 h-9 inline-flex items-center justify-center rounded-full text-secondary hover:text-primary cursor-pointer ${
-                  glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle hover:bg-hover'
-                }`}
-              >
-                <Menu className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed((c) => !c)}
-                title={sidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
-                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className={`hidden md:inline-flex w-9 h-9 items-center justify-center rounded-full text-secondary hover:text-primary transition-colors cursor-pointer ${
-                  glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle hover:bg-hover'
-                }`}
-              >
-                {sidebarCollapsed ? (
-                  <PanelLeftOpen className="w-4 h-4" />
-                ) : (
-                  <PanelLeftClose className="w-4 h-4" />
-                )}
-              </button>
-
-              <div
-                className={`hidden sm:inline-flex items-center h-9 px-1 rounded-full gap-0.5 ${
-                  glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={goBack}
-                  disabled={!canGoBack}
-                  aria-label="Go back"
-                  title="Back"
-                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={goForward}
-                  disabled={!canGoForward}
-                  aria-label="Go forward"
-                  title="Forward"
-                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRefresh}
-                  aria-label="Refresh host telemetry"
-                  title="Refresh telemetry"
-                  className="apple-btn apple-btn-ghost w-7 h-7 inline-flex items-center justify-center rounded-full cursor-pointer"
-                >
-                  <RotateCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-                </button>
+            {windowControlStyle === 'macos' && (sidebarCollapsed || viewportWidth < 768) && (
+              <div className="desktop-window-controls flex items-center px-2 h-8 rounded-full shrink-0">
+                <TrafficLightControls
+                  windowFocused={windowFocused}
+                  onClose={handleWindowClose}
+                  onMinimize={handleWindowMinimize}
+                  onMaximize={handleWindowToggleMaximize}
+                />
               </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              aria-label="Toggle navigation menu"
+              className={`md:hidden w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-full text-secondary hover:text-primary cursor-pointer ${
+                glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <Menu className="w-[17px] h-[17px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className={`hidden md:inline-flex w-8 h-8 shrink-0 items-center justify-center rounded-full text-secondary hover:text-primary transition-colors cursor-pointer ${
+                glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-[17px] h-[17px]" />
+              ) : (
+                <PanelLeftClose className="w-[17px] h-[17px]" />
+              )}
+            </button>
+
+            <div
+              className={`hidden sm:inline-flex items-center h-8 px-1 rounded-full gap-0.5 shrink-0 ${
+                glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={goBack}
+                disabled={!canGoBack}
+                aria-label="Go back"
+                title="Back"
+                className="apple-btn apple-btn-ghost w-6 h-6 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={goForward}
+                disabled={!canGoForward}
+                aria-label="Go forward"
+                title="Forward"
+                className="apple-btn apple-btn-ghost w-6 h-6 inline-flex items-center justify-center rounded-full disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                aria-label="Refresh host telemetry"
+                title="Refresh telemetry"
+                className="apple-btn apple-btn-ghost w-6 h-6 inline-flex items-center justify-center rounded-full cursor-pointer"
+              >
+                <RotateCw className={`w-[15px] h-[15px] ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Right-aligned Switcher Capsule + Utility Buttons (gap 8px, flex-shrink-0, zero overlap) */}
+          <div
+            data-tauri-drag-region="false"
+            className="desktop-no-drag flex items-center gap-2 ml-auto shrink-0 min-w-0"
+          >
+            <div
+              className={`hidden xl:inline-flex items-center h-8 p-0.5 rounded-full gap-1 shrink-0 ${
+                glassEnabled ? 'liquid-glass-pill' : 'bg-elevated border border-border-subtle'
+              }`}
+            >
+              {QUICK_ROUTES.map((qr) => {
+                const active = !notFoundPath && route === qr.id;
+                return (
+                  <button
+                    key={qr.id}
+                    type="button"
+                    onClick={() => setRoute(qr.id)}
+                    className={`apple-segment-item h-7 px-3 rounded-full text-[11.5px] whitespace-nowrap shrink-0 truncate cursor-pointer ${
+                      active
+                        ? glassEnabled
+                          ? 'liquid-glass-active-pill text-primary font-semibold'
+                          : 'bg-surface text-primary font-semibold border border-border-subtle shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
+                        : 'text-secondary font-medium hover:text-primary'
+                    }`}
+                  >
+                    {qr.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Right-aligned Liquid Glass Switcher Capsule + Circular Search & Utility Buttons */}
-            <div data-tauri-drag-region="false" className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 ml-auto shrink-0">
-              <div
-                className={`hidden xl:inline-flex items-center h-9 p-1 rounded-full gap-0.5 shrink-0 ${
-                  glassEnabled ? 'liquid-glass-pill' : 'bg-surface border border-border-subtle'
-                }`}
-              >
-                {QUICK_ROUTES.map((qr) => {
-                  const active = route === qr.id;
-                  return (
-                    <button
-                      key={qr.id}
-                      type="button"
-                      onClick={() => setRoute(qr.id)}
-                      className={`apple-segment-item h-7 px-3.5 rounded-full text-[12.5px] whitespace-nowrap cursor-pointer ${
-                        active
-                          ? glassEnabled
-                            ? 'liquid-glass-active-pill text-primary font-semibold'
-                            : 'bg-elevated text-primary font-semibold border border-border-subtle shadow-sm'
-                          : 'text-secondary font-medium hover:text-primary'
-                      }`}
-                    >
-                      {qr.label}
-                    </button>
-                  );
-                })}
-              </div>
-
+            {updateStatus?.status === 'available' && (
               <button
                 type="button"
-                onClick={() => setWorkbenchOpen((o) => !o)}
-                aria-label="Toggle Split-View Workbench (Ctrl+Shift+W)"
-                title="Split-View Workbench (Ctrl+Shift+W)"
-                className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer ${
-                  workbenchOpen
-                    ? glassEnabled
-                      ? 'liquid-glass-active-pill text-[var(--accent-text)] font-semibold'
-                      : 'bg-elevated border border-accent text-[var(--accent-text)] font-semibold'
-                    : glassEnabled
-                    ? 'liquid-glass-pill text-secondary hover:text-primary'
-                    : 'bg-surface border border-border-subtle text-secondary hover:text-primary hover:bg-hover'
-                }`}
+                onClick={() => openUpdateWizard()}
+                title={`Update ServerHub to v${updateStatus.latestVersion}`}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-semibold shrink-0 whitespace-nowrap bg-[var(--accent-fill)]/15 border border-[var(--accent)]/40 text-[var(--accent-text)] hover:bg-[var(--accent-fill)]/25 transition-colors cursor-pointer"
               >
-                <Columns2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Workbench</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                <span className="truncate max-w-[110px]">Update v{updateStatus.latestVersion}</span>
               </button>
+            )}
 
-              <button
-                type="button"
-                onClick={() => openCommandPalette('')}
-                aria-label="Search routes, servers, logs, and commands"
-                title="Search everything (Ctrl+K)"
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-full text-primary/90 hover:text-primary cursor-pointer ${
-                  glassEnabled
-                    ? 'liquid-glass-pill'
-                    : 'bg-surface border border-border-subtle hover:bg-hover'
-                }`}
-              >
-                <Search className="w-4 h-4" />
-              </button>
+            <button
+              type="button"
+              onClick={() => setWorkbenchOpen((o) => !o)}
+              aria-label="Toggle Split-View Workbench (Ctrl+Shift+W)"
+              title="Split-View Workbench (Ctrl+Shift+W)"
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11.5px] font-medium shrink-0 whitespace-nowrap transition-colors cursor-pointer ${
+                workbenchOpen
+                  ? glassEnabled
+                    ? 'liquid-glass-active-pill text-[var(--accent-text)] font-semibold'
+                    : 'bg-surface border border-accent text-[var(--accent-text)] font-semibold'
+                  : glassEnabled
+                  ? 'liquid-glass-pill text-secondary hover:text-primary'
+                  : 'bg-surface border border-border-subtle text-secondary hover:text-primary hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <Columns2 className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline truncate">Workbench</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setAddServerModalOpen(true)}
-                aria-label="Add Server"
-                title="New Server"
-                className={`hidden sm:inline-flex w-9 h-9 items-center justify-center rounded-full text-secondary hover:text-primary cursor-pointer ${
-                  glassEnabled
-                    ? 'liquid-glass-pill'
-                    : 'bg-surface border border-border-subtle hover:bg-hover'
-                }`}
-              >
-                <Plus className="w-4 h-4 text-[var(--accent-text)]" />
-              </button>
+            <button
+              type="button"
+              onClick={() => openCommandPalette('')}
+              aria-label="Search routes, servers, logs, and commands"
+              title="Search everything (Ctrl+K)"
+              className={`w-8 h-8 shrink-0 inline-flex items-center justify-center rounded-full text-primary/90 hover:text-primary cursor-pointer ${
+                glassEnabled
+                  ? 'liquid-glass-pill'
+                  : 'bg-surface border border-border-subtle hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <Search className="w-[17px] h-[17px]" />
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setRoute('alerts')}
-                aria-label={unackedAlerts > 0 ? `Open alerts (${unackedAlerts} unread)` : 'Open alerts'}
-                title="Alerts"
-                className={`relative inline-flex items-center justify-center h-9 min-w-9 px-2.5 rounded-full text-secondary hover:text-primary cursor-pointer ${
-                  glassEnabled
-                    ? 'liquid-glass-pill'
-                    : 'bg-surface border border-border-subtle hover:bg-hover'
-                }`}
-              >
-                <Bell className={`w-4 h-4 ${unackedAlerts > 0 ? 'text-error' : ''}`} />
-                {unackedAlerts > 0 && (
-                  <span className="ml-1 px-1.5 py-0.5 rounded-full bg-error/15 text-error text-[11px] font-mono tabular-nums leading-none">
-                    {unackedAlerts}
-                  </span>
-                )}
-              </button>
+            <button
+              type="button"
+              onClick={() => setAddServerModalOpen(true)}
+              aria-label="Add Server"
+              title="New Server"
+              className={`hidden sm:inline-flex w-8 h-8 shrink-0 items-center justify-center rounded-full text-secondary hover:text-primary cursor-pointer ${
+                glassEnabled
+                  ? 'liquid-glass-pill'
+                  : 'bg-surface border border-border-subtle hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <Plus className="w-[18px] h-[18px] text-[var(--accent-text)]" />
+            </button>
 
-              {windowControlStyle === 'windows' && (
-                <div className="flex items-center ml-0.5 sm:ml-1 border-l border-border-subtle pl-1 sm:pl-1.5 gap-0.5">
-                  <button
-                    type="button"
-                    title="Minimize"
-                    aria-label="Minimize window"
-                    onClick={handleWindowMinimize}
-                    className="w-7 h-7 flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-hover cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Maximize / Restore"
-                    aria-label="Toggle maximize"
-                    onClick={handleWindowToggleMaximize}
-                    className="w-7 h-7 flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-hover cursor-pointer"
-                  >
-                    <Square className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Close / Hide"
-                    aria-label="Close window"
-                    onClick={handleWindowClose}
-                    className="w-7 h-7 flex items-center justify-center rounded-full text-secondary hover:text-error hover:bg-error/15 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+            <button
+              type="button"
+              onClick={() => setRoute('alerts')}
+              aria-label={unackedAlerts > 0 ? `Open alerts (${unackedAlerts} unread)` : 'Open alerts'}
+              title="Alerts"
+              className={`relative inline-flex items-center justify-center h-8 min-w-8 px-2 rounded-full shrink-0 text-secondary hover:text-primary cursor-pointer ${
+                glassEnabled
+                  ? 'liquid-glass-pill'
+                  : 'bg-surface border border-border-subtle hover:bg-hover shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
+            >
+              <Bell className={`w-[17px] h-[17px] ${unackedAlerts > 0 ? 'text-error' : ''}`} />
+              {unackedAlerts > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-mono tabular-nums leading-none">
+                  {unackedAlerts}
+                </span>
               )}
-            </div>
-          </header>
+            </button>
 
-          {/* Active Page Viewport (Content scrolls cleanly under floating top pills and above bottom dock) */}
-          <div className="mx-auto w-full max-w-[1680px] 2xl:max-w-[1920px] min-h-[calc(100%-5rem)] px-3 pt-2 pb-28 sm:px-5 md:px-7 md:pt-3 md:pb-24">
+            {windowControlStyle === 'windows' && (
+              <div className="desktop-window-controls flex items-center h-8 px-1 rounded-full gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  title="Minimize"
+                  aria-label="Minimize window"
+                  onClick={handleWindowMinimize}
+                  className="w-6 h-6 flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-hover cursor-pointer"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Maximize / Restore"
+                  aria-label="Toggle maximize"
+                  onClick={handleWindowToggleMaximize}
+                  className="w-6 h-6 flex items-center justify-center rounded-full text-secondary hover:text-primary hover:bg-hover cursor-pointer"
+                >
+                  <Square className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Close / Hide"
+                  aria-label="Close window"
+                  onClick={handleWindowClose}
+                  className="w-6 h-6 flex items-center justify-center rounded-full text-secondary hover:text-error hover:bg-error/15 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {!streamConnected && !loading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="shrink-0 z-10 flex items-center justify-between gap-3 px-4 py-1.5 bg-warning/12 border-b border-warning/30 text-[11.5px] text-warning"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-warning animate-pulse motion-reduce:animate-none shrink-0" />
+              <span className="truncate font-medium">
+                Local backend disconnected — attempting to reconnect live telemetry…
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className="shrink-0 px-2.5 py-0.5 rounded-md border border-warning/40 hover:bg-warning/15 font-medium transition-colors cursor-pointer"
+            >
+              Reconnect
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto relative">
+          {/* Active Page Viewport (Scrolls cleanly inside main container above bottom dock) */}
+          <div className="mx-auto w-full max-w-[1680px] 2xl:max-w-[1920px] min-h-full px-3 pt-2 pb-28 sm:px-5 md:px-7 md:pt-3 md:pb-24">
             <div key={route} className="apple-zoom-enter">
               {children}
             </div>

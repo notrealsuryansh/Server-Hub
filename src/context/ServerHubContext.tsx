@@ -7,15 +7,20 @@ import type {
   AppSettings,
   DatabasePartitionEngine,
   DetectedRuntimeInfo,
+  DownloadedInstallerResult,
   EnvVariable,
   HostMetricsSnapshot,
   IncidentEvent,
+  InstallerDownloadProgress,
   LogEntry,
   ManagedServer,
   MonoFontChoice,
+  ReleaseAssetsResponse,
   RemoteServer,
   RouteId,
   ServerGroup,
+  StorageBackupInfo,
+  StorageBackupResult,
   StorageStats,
   WebhookEvent,
 } from '../shared/types';
@@ -24,9 +29,13 @@ import { apiUrl } from '../lib/apiBase';
 import {
   checkForAppUpdate,
   installAppUpdate,
+  isAppUpdaterConfigured,
   isTauriRuntime,
+  launchDownloadedInstaller,
   setPreferNativeTauriBridge,
   syncNativeLiquidGlass,
+  type AppUpdateProgress,
+  type AppUpdateStatus,
 } from '../lib/tauriBridge';
 import { useToast } from '../components/ui/Toast';
 
@@ -41,9 +50,20 @@ export interface MetricPoint {
   networkTxKbps: number;
 }
 
+export interface LogsNavigationPreset {
+  source?: 'all' | 'servers' | 'ollama' | 'llama-cpp';
+  search?: string;
+  regexMode?: boolean;
+  preset?: 'oom' | 'errors-warns' | 'all';
+}
+
 interface ServerHubContextValue {
   route: RouteId;
+  notFoundPath: string | null;
   setRoute: (route: RouteId) => void;
+  logsPreset: LogsNavigationPreset | null;
+  navigateToLogs: (preset?: LogsNavigationPreset) => void;
+  clearLogsPreset: () => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   commandPaletteOpen: boolean;
@@ -147,6 +167,41 @@ interface ServerHubContextValue {
   refreshIncidents: () => Promise<void>;
   refreshWebhooks: () => Promise<void>;
   clearWebhooks: () => Promise<void>;
+
+  updaterConfigured: boolean;
+  updateStatus: AppUpdateStatus | null;
+  checkingUpdate: boolean;
+  installingUpdate: boolean;
+  downloadingInstaller: boolean;
+  downloadedInstaller: DownloadedInstallerResult | null;
+  downloadProgress: InstallerDownloadProgress | null;
+  releaseAssets: ReleaseAssetsResponse | null;
+  loadingReleaseAssets: boolean;
+  selectedAssetName: string | null;
+  setSelectedAssetName: (name: string | null) => void;
+  autoLaunchWizard: boolean;
+  setAutoLaunchWizard: React.Dispatch<React.SetStateAction<boolean>>;
+  wizardLaunchedInstaller: boolean;
+  updateProgress: AppUpdateProgress | null;
+  updateError: string | null;
+  updateWizardOpen: boolean;
+  updateBannerDismissed: boolean;
+  backups: StorageBackupInfo[];
+  loadBackups: () => Promise<void>;
+  loadReleaseAssets: () => Promise<ReleaseAssetsResponse | null>;
+  createManualBackup: () => Promise<StorageBackupResult | null>;
+  checkUpdates: (silent?: boolean) => Promise<AppUpdateStatus | null>;
+  openUpdateWizard: (options?: { autoStart?: boolean }) => void;
+  closeUpdateWizard: () => void;
+  dismissUpdateBanner: () => void;
+  startInAppUpdate: () => Promise<void>;
+  downloadInstallerWithBackup: (options?: {
+    assetName?: string;
+    forceRedownload?: boolean;
+    autoLaunch?: boolean;
+  }) => Promise<void>;
+  cancelInstallerDownload: () => void;
+  runDownloadedInstaller: () => Promise<void>;
 }
 
 const ServerHubContext = createContext<ServerHubContextValue | null>(null);
@@ -256,13 +311,19 @@ function applyAppearanceToDom(settings: AppSettings) {
   }
 
   const baseAccent = accentColor || '#FF2D55';
+  try {
+    localStorage.setItem('serverhub_theme', resolvedTheme);
+    localStorage.setItem('serverhub_accent', baseAccent);
+  } catch {
+    // Ignore storage quota or sandboxed access errors.
+  }
   const tokens = computeAccentTokens(baseAccent, resolvedTheme);
   const clampedZoom = Math.min(130, Math.max(80, Math.round(zoomPercent || 100)));
   root.style.setProperty('--accent', baseAccent);
   root.style.setProperty('--accent-fill', tokens.accentFill);
   root.style.setProperty('--accent-text', tokens.accentText);
   root.style.setProperty('--accent-contrast', tokens.accentContrast);
-  root.style.setProperty('--ui-font-size', `${fontSize || 14}px`);
+  root.style.setProperty('--ui-font-size', `${fontSize || 13}px`);
   root.style.setProperty('--ui-zoom', String(clampedZoom / 100));
   root.style.setProperty('--mono-font-family', MONO_FONT_MAP[monoFont] || MONO_FONT_MAP.jetbrains);
   setPreferNativeTauriBridge(settings.developerMode.preferNativeTauriBridge);
@@ -289,15 +350,53 @@ const VALID_ROUTES = new Set<RouteId>([
   'settings',
 ]);
 
-function readInitialHashRoute(): RouteId | null {
-  if (typeof window === 'undefined') return null;
-  const hash = window.location.hash.replace(/^#\/?/, '').trim() as RouteId;
-  return VALID_ROUTES.has(hash) ? hash : null;
+type HashRouteState =
+  | { kind: 'empty' }
+  | { kind: 'valid'; route: RouteId }
+  | { kind: 'not-found'; path: string };
+
+function isHttpProtocol(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.protocol === 'http:' || window.location.protocol === 'https:';
+}
+
+function readLocationRouteState(): HashRouteState {
+  if (typeof window === 'undefined') return { kind: 'empty' };
+  const rawHash = window.location.hash.trim();
+  if (rawHash && rawHash !== '#' && rawHash !== '#/') {
+    const normalized = rawHash.replace(/^#\/?/, '').split('?')[0].replace(/\/+$/, '');
+    if (normalized) {
+      if (VALID_ROUTES.has(normalized as RouteId)) {
+        return { kind: 'valid', route: normalized as RouteId };
+      }
+      return { kind: 'not-found', path: `#/${normalized}` };
+    }
+  }
+  if (isHttpProtocol()) {
+    const rawPath = window.location.pathname || '/';
+    if (rawPath !== '/' && rawPath !== '/index.html') {
+      const normalizedPath = rawPath.replace(/^\/+/, '').replace(/\/+$/, '');
+      if (normalizedPath) {
+        if (VALID_ROUTES.has(normalizedPath as RouteId)) {
+          return { kind: 'valid', route: normalizedPath as RouteId };
+        }
+        return { kind: 'not-found', path: rawPath };
+      }
+    }
+  }
+  return { kind: 'empty' };
 }
 
 export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const { pushToast } = useToast();
-  const [route, setRouteState] = useState<RouteId>(() => readInitialHashRoute() || 'dashboard');
+  const [route, setRouteState] = useState<RouteId>(() => {
+    const parsed = readLocationRouteState();
+    return parsed.kind === 'valid' ? parsed.route : 'dashboard';
+  });
+  const [notFoundPath, setNotFoundPath] = useState<string | null>(() => {
+    const parsed = readLocationRouteState();
+    return parsed.kind === 'not-found' ? parsed.path : null;
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandPaletteQuery, setCommandPaletteQuery] = useState('');
@@ -327,22 +426,81 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const [apiReplayDraft, setApiReplayDraft] = useState<ApiRequestDraft | null>(null);
   const [detectedRuntimes, setDetectedRuntimes] = useState<DetectedRuntimeInfo[]>([]);
   const [selectedControlServerId, setSelectedControlServerId] = useState<string | null>(null);
+  const [updaterConfigured, setUpdaterConfigured] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [downloadingInstaller, setDownloadingInstaller] = useState(false);
+  const [downloadedInstaller, setDownloadedInstaller] = useState<DownloadedInstallerResult | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<InstallerDownloadProgress | null>(null);
+  const [releaseAssets, setReleaseAssets] = useState<ReleaseAssetsResponse | null>(null);
+  const [loadingReleaseAssets, setLoadingReleaseAssets] = useState(false);
+  const [selectedAssetName, setSelectedAssetName] = useState<string | null>(null);
+  const [autoLaunchWizard, setAutoLaunchWizard] = useState<boolean>(() => isTauriRuntime());
+  const [wizardLaunchedInstaller, setWizardLaunchedInstaller] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateWizardOpen, setUpdateWizardOpen] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [backups, setBackups] = useState<StorageBackupInfo[]>([]);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
   const maxLogBufferRef = useRef(2000);
 
+  const [logsPreset, setLogsPreset] = useState<LogsNavigationPreset | null>(null);
+
   const setRoute = useCallback((next: RouteId) => {
+    setNotFoundPath(null);
     setRouteState(next);
     if (typeof window !== 'undefined') {
-      window.location.hash = `#/${next}`;
+      if (isHttpProtocol() && window.location.pathname !== '/' && window.location.pathname !== '/index.html') {
+        window.history.replaceState(null, '', `/#/${next}`);
+      } else {
+        window.location.hash = `#/${next}`;
+      }
     }
   }, []);
 
+  const navigateToLogs = useCallback(
+    (preset?: LogsNavigationPreset) => {
+      if (preset) {
+        setLogsPreset(preset);
+      }
+      setRoute('logs');
+    },
+    [setRoute]
+  );
+
+  const clearLogsPreset = useCallback(() => {
+    setLogsPreset(null);
+  }, []);
+
+  // Ensure packaged desktop/file:// launches with an empty route settle on a valid hash route
+  // while preserving unknown hashes or pathnames so the 404 page renders accurately.
   useEffect(() => {
-    const onHash = () => {
-      const r = readInitialHashRoute();
-      if (r) setRouteState(r);
+    if (typeof window !== 'undefined' && !notFoundPath && readLocationRouteState().kind === 'empty') {
+      window.location.hash = `#/${route}`;
+    }
+  }, [route, notFoundPath]);
+
+  useEffect(() => {
+    const onLocationChange = () => {
+      const parsed = readLocationRouteState();
+      if (parsed.kind === 'valid') {
+        setNotFoundPath(null);
+        setRouteState(parsed.route);
+      } else if (parsed.kind === 'not-found') {
+        setNotFoundPath(parsed.path);
+      } else {
+        setNotFoundPath(null);
+      }
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    window.addEventListener('hashchange', onLocationChange);
+    window.addEventListener('popstate', onLocationChange);
+    return () => {
+      window.removeEventListener('hashchange', onLocationChange);
+      window.removeEventListener('popstate', onLocationChange);
+    };
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -378,7 +536,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       setStorage(settingsRes.storage);
       maxLogBufferRef.current = settingsRes.settings.logs.maxBufferLines || 2000;
       applyAppearanceToDom(settingsRes.settings);
-      if (!readInitialHashRoute() && settingsRes.settings.general.startupRoute) {
+      if (readLocationRouteState().kind === 'empty' && settingsRes.settings.general.startupRoute) {
         setRouteState(settingsRes.settings.general.startupRoute);
       }
       setMetrics(metricsRes.current);
@@ -388,6 +546,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       setRemotes(remotesRes.remotes);
       setEnvVars(envRes.variables);
       setAlerts(alertsRes.alerts);
+      seenAlertIdsRef.current = new Set(alertsRes.alerts.map((a) => a.id));
       setActivities(alertsRes.activities);
       setLogs(logsRes.logs);
       setDetectedRuntimes(runtimesRes.runtimes);
@@ -409,42 +568,304 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     refreshAll();
   }, [refreshAll]);
 
+  const loadBackups = useCallback(async () => {
+    try {
+      const data = await api.listStorageBackups();
+      setBackups(data.backups || []);
+    } catch {
+      // ignore non-fatal load failure
+    }
+  }, []);
+
+  const createManualBackup = useCallback(async (): Promise<StorageBackupResult | null> => {
+    const res = await api.createStorageBackup({
+      reason: 'manual',
+      currentVersion: __APP_VERSION__,
+    });
+    setBackups(res.backups || []);
+    return res.backup;
+  }, []);
+
+  const checkUpdates = useCallback(
+    async (silent = false): Promise<AppUpdateStatus | null> => {
+      setCheckingUpdate(true);
+      setUpdateError(null);
+      if (!silent) {
+        setUpdateProgress(null);
+        setDownloadedInstaller(null);
+      }
+      try {
+        const result = await checkForAppUpdate();
+        setUpdateStatus(result);
+        if (result.status === 'available') {
+          setUpdateBannerDismissed(false);
+          if (!silent) {
+            pushToast(
+              'info',
+              `Update v${result.latestVersion} available`,
+              result.canInstallInApp
+                ? 'Open Update Wizard to backup, download, and install.'
+                : 'Click Update Now to backup and download the installer.'
+            );
+          }
+        } else if (!silent) {
+          if (result.status === 'up-to-date') {
+            pushToast('success', 'ServerHub is up to date', `Version ${result.currentVersion}`);
+          } else if (result.status === 'no-releases') {
+            pushToast('info', 'No GitHub Releases published yet');
+          } else {
+            pushToast('warning', 'Update check failed', result.error || 'Could not reach update feed.');
+          }
+        }
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to check for updates.';
+        setUpdateError(msg);
+        if (!silent) pushToast('warning', 'Update check failed', msg);
+        return null;
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [pushToast]
+  );
+
+  const startInAppUpdate = useCallback(async () => {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
+    try {
+      await installAppUpdate(
+        (progress) => setUpdateProgress(progress),
+        async (targetVersion) => {
+          const res = await api.createStorageBackup({
+            reason: 'pre-update',
+            currentVersion: __APP_VERSION__,
+            targetVersion,
+          });
+          setBackups(res.backups || []);
+        }
+      );
+      pushToast('success', 'Update installed', 'Relaunching ServerHub with saved ~/.serverhub data…');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to apply update.';
+      setUpdateError(msg);
+      setUpdateProgress(null);
+      pushToast('error', 'Update installation failed', msg);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }, [pushToast]);
+
+  const loadReleaseAssets = useCallback(async (): Promise<ReleaseAssetsResponse | null> => {
+    setLoadingReleaseAssets(true);
+    try {
+      const data = await api.listReleaseAssets();
+      setReleaseAssets(data);
+      setSelectedAssetName((prev) => {
+        if (prev && data.assets.some((a) => a.name === prev)) return prev;
+        return data.recommendedAssetName || data.assets.find((a) => a.kind === 'installer')?.name || data.assets[0]?.name || null;
+      });
+      return data;
+    } catch {
+      return null;
+    } finally {
+      setLoadingReleaseAssets(false);
+    }
+  }, []);
+
+  const cancelInstallerDownload = useCallback(() => {
+    if (downloadAbortRef.current) {
+      downloadAbortRef.current.abort();
+      downloadAbortRef.current = null;
+    }
+    setDownloadingInstaller(false);
+    setDownloadProgress(null);
+    pushToast('info', 'Installer download cancelled');
+  }, [pushToast]);
+
+  const runDownloadedInstaller = useCallback(async (target?: DownloadedInstallerResult) => {
+    const installer = target || downloadedInstaller;
+    if (!installer) return;
+    const res = await launchDownloadedInstaller(installer.filePath);
+    if (res.ok) {
+      setWizardLaunchedInstaller(true);
+      pushToast('info', 'Install wizard launched', 'Your ~/.serverhub config and database remain preserved.');
+    } else {
+      pushToast('info', 'Installer ready locally', installer.filePath);
+    }
+  }, [downloadedInstaller, pushToast]);
+
+  const downloadInstallerWithBackup = useCallback(
+    async (options?: { assetName?: string; forceRedownload?: boolean; autoLaunch?: boolean }) => {
+      if (downloadAbortRef.current) {
+        downloadAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      downloadAbortRef.current = controller;
+
+      const targetAssetName = options?.assetName || selectedAssetName || undefined;
+      const shouldAutoLaunch = options?.autoLaunch ?? autoLaunchWizard;
+
+      setDownloadingInstaller(true);
+      setWizardLaunchedInstaller(false);
+      setUpdateError(null);
+      setDownloadProgress({
+        phase: 'resolving',
+        downloaded: 0,
+        total: null,
+        percent: null,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        message: 'Preparing release download…',
+      });
+
+      try {
+        const result = await api.streamDownloadInstaller({
+          currentVersion: __APP_VERSION__,
+          assetName: targetAssetName,
+          forceRedownload: options?.forceRedownload,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            setDownloadProgress(progress);
+          },
+          onBackup: () => {
+            void loadBackups();
+          },
+        });
+        setDownloadedInstaller(result);
+        setDownloadProgress({
+          phase: 'ready',
+          fileName: result.fileName,
+          downloaded: result.sizeBytes,
+          total: result.sizeBytes,
+          percent: 100,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
+          message: result.alreadyCached ? 'Using verified local installer' : 'Installer verified and saved',
+        });
+        await Promise.all([loadBackups(), loadReleaseAssets()]);
+        pushToast(
+          'success',
+          result.alreadyCached ? `v${result.version} installer ready` : `Downloaded v${result.version}`,
+          `Saved to ~/.serverhub/updates/${result.fileName}${result.sha256Verified ? ' (SHA-256 verified)' : ''}`
+        );
+
+        if (shouldAutoLaunch && isTauriRuntime()) {
+          await runDownloadedInstaller(result);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Unable to download installer.';
+        setUpdateError(msg);
+        setDownloadProgress({
+          phase: 'error',
+          downloaded: 0,
+          total: null,
+          percent: null,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          message: msg,
+        });
+        pushToast('error', 'Installer download failed', msg);
+      } finally {
+        if (downloadAbortRef.current === controller) {
+          downloadAbortRef.current = null;
+        }
+        setDownloadingInstaller(false);
+      }
+    },
+    [autoLaunchWizard, loadBackups, loadReleaseAssets, pushToast, runDownloadedInstaller, selectedAssetName]
+  );
+
+  const openUpdateWizard = useCallback(
+    (options?: { autoStart?: boolean }) => {
+      setUpdateError(null);
+      setUpdateWizardOpen(true);
+      void loadBackups();
+      void loadReleaseAssets().then((assetsData) => {
+        if (!options?.autoStart) return;
+        if (installingUpdate || downloadingInstaller) return;
+        if (updateStatus?.canInstallInApp) {
+          void startInAppUpdate();
+        } else if (!downloadedInstaller) {
+          const autoAsset =
+            selectedAssetName ||
+            assetsData?.recommendedAssetName ||
+            assetsData?.assets.find((a) => a.kind === 'installer')?.name ||
+            undefined;
+          void downloadInstallerWithBackup({
+            assetName: autoAsset,
+            autoLaunch: isTauriRuntime() && autoLaunchWizard,
+          });
+        }
+      });
+    },
+    [
+      autoLaunchWizard,
+      downloadInstallerWithBackup,
+      downloadedInstaller,
+      downloadingInstaller,
+      installingUpdate,
+      loadBackups,
+      loadReleaseAssets,
+      selectedAssetName,
+      startInAppUpdate,
+      updateStatus?.canInstallInApp,
+    ]
+  );
+
+  const closeUpdateWizard = useCallback(() => {
+    setUpdateWizardOpen(false);
+  }, []);
+
+  const dismissUpdateBanner = useCallback(() => {
+    setUpdateBannerDismissed(true);
+  }, []);
+
+  useEffect(() => {
+    void isAppUpdaterConfigured().then(setUpdaterConfigured);
+  }, []);
+
   const autoUpdateCheckedRef = useRef(false);
   useEffect(() => {
     if (loading || autoUpdateCheckedRef.current) return;
-    if (!isTauriRuntime() || !settings.general.autoCheckUpdates) return;
+    if (!settings.general.autoCheckUpdates) return;
     autoUpdateCheckedRef.current = true;
 
     const timer = window.setTimeout(async () => {
       try {
-        const result = await checkForAppUpdate();
-        if (result.status !== 'available') return;
-        if (result.canInstallInApp && settings.general.autoInstallUpdates) {
+        const result = await checkUpdates(true);
+        if (!result || result.status !== 'available') return;
+        if (isTauriRuntime() && result.canInstallInApp && settings.general.autoInstallUpdates) {
           pushToast(
             'info',
             `Auto-updating to v${result.latestVersion}`,
             'Backing up ~/.serverhub before installing…'
           );
-          await installAppUpdate(undefined, async (targetVersion) => {
-            await api.createStorageBackup({
-              reason: 'pre-update',
-              currentVersion: __APP_VERSION__,
-              targetVersion,
-            });
-          });
+          await startInAppUpdate();
         } else {
           pushToast(
             'info',
             `ServerHub v${result.latestVersion} available`,
-            'Open Settings → About → Software Updates to install safely.'
+            'Click Update Now on the Dashboard or in Settings → About.'
           );
         }
       } catch {
         // Non-fatal silent failure on background startup update check.
       }
-    }, 3000);
+    }, 1800);
     return () => window.clearTimeout(timer);
-  }, [loading, pushToast, settings.general.autoCheckUpdates, settings.general.autoInstallUpdates]);
+  }, [
+    checkUpdates,
+    loading,
+    pushToast,
+    settings.general.autoCheckUpdates,
+    settings.general.autoInstallUpdates,
+    startInAppUpdate,
+  ]);
 
   // Apply appearance dynamically & respond to OS color scheme changes when theme === 'system'
   useEffect(() => {
@@ -538,6 +959,33 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       try {
         const nextAlerts = JSON.parse((ev as MessageEvent).data) as AlertItem[];
         startTransition(() => setAlerts(nextAlerts));
+        // Dispatch native OS desktop notification for brand-new unacknowledged critical alerts.
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          for (const alert of nextAlerts) {
+            if (!seenAlertIdsRef.current.has(alert.id)) {
+              seenAlertIdsRef.current.add(alert.id);
+              if (!alert.acknowledged && alert.severity === 'critical') {
+                const show = () => {
+                  try {
+                    new Notification(alert.title || 'ServerHub Critical Alert', {
+                      body: alert.message,
+                      tag: alert.id,
+                    });
+                  } catch {
+                    // Ignore OS notification errors on restricted environments.
+                  }
+                };
+                if (Notification.permission === 'granted') {
+                  show();
+                } else if (Notification.permission === 'default') {
+                  void Notification.requestPermission().then((perm) => {
+                    if (perm === 'granted') show();
+                  });
+                }
+              }
+            }
+          }
+        }
       } catch {
         // ignore
       }
@@ -642,12 +1090,16 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     [updateSettings]
   );
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts & production accidental-reload guard
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
       const k = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      if ((import.meta.env.PROD || isTauriRuntime()) && (e.key === 'F5' || (mod && k === 'r'))) {
+        e.preventDefault();
+        return;
+      }
+      if (!mod) return;
       if (e.shiftKey && k === 'w') {
         e.preventDefault();
         setWorkbenchOpen((o) => !o);
@@ -918,6 +1370,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<ServerHubContextValue>(
     () => ({
       route,
+      notFoundPath,
       setRoute,
       sidebarCollapsed,
       setSidebarCollapsed,
@@ -950,6 +1403,9 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       webhooks,
       apiReplayDraft,
       setApiReplayDraft,
+      logsPreset,
+      navigateToLogs,
+      clearLogsPreset,
       detectedRuntimes,
       selectedControlServerId,
       setSelectedControlServerId,
@@ -986,10 +1442,44 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       refreshIncidents,
       refreshWebhooks,
       clearWebhooks,
+      updaterConfigured,
+      updateStatus,
+      checkingUpdate,
+      installingUpdate,
+      downloadingInstaller,
+      downloadedInstaller,
+      downloadProgress,
+      releaseAssets,
+      loadingReleaseAssets,
+      selectedAssetName,
+      setSelectedAssetName,
+      autoLaunchWizard,
+      setAutoLaunchWizard,
+      wizardLaunchedInstaller,
+      updateProgress,
+      updateError,
+      updateWizardOpen,
+      updateBannerDismissed,
+      backups,
+      loadBackups,
+      loadReleaseAssets,
+      createManualBackup,
+      checkUpdates,
+      openUpdateWizard,
+      closeUpdateWizard,
+      dismissUpdateBanner,
+      startInAppUpdate,
+      downloadInstallerWithBackup,
+      cancelInstallerDownload,
+      runDownloadedInstaller,
     }),
     [
       route,
+      notFoundPath,
       setRoute,
+      logsPreset,
+      navigateToLogs,
+      clearLogsPreset,
       sidebarCollapsed,
       commandPaletteOpen,
       commandPaletteQuery,
@@ -1049,6 +1539,34 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       refreshIncidents,
       refreshWebhooks,
       clearWebhooks,
+      updaterConfigured,
+      updateStatus,
+      checkingUpdate,
+      installingUpdate,
+      downloadingInstaller,
+      downloadedInstaller,
+      downloadProgress,
+      releaseAssets,
+      loadingReleaseAssets,
+      selectedAssetName,
+      autoLaunchWizard,
+      wizardLaunchedInstaller,
+      updateProgress,
+      updateError,
+      updateWizardOpen,
+      updateBannerDismissed,
+      backups,
+      loadBackups,
+      loadReleaseAssets,
+      createManualBackup,
+      checkUpdates,
+      openUpdateWizard,
+      closeUpdateWizard,
+      dismissUpdateBanner,
+      startInAppUpdate,
+      downloadInstallerWithBackup,
+      cancelInstallerDownload,
+      runDownloadedInstaller,
     ]
   );
 

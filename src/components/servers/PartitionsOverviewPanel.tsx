@@ -228,7 +228,7 @@ export function PartitionsOverviewPanel() {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
                     <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                       <div className="flex items-center gap-1.5 font-medium text-primary">
-                        <Layers className="w-3 h-3 text-rose-400" />
+                        <Layers className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                         <span>Redis</span>
                       </div>
                       {p.redis?.enabled ? (
@@ -243,7 +243,7 @@ export function PartitionsOverviewPanel() {
 
                     <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                       <div className="flex items-center gap-1.5 font-medium text-primary">
-                        <Database className="w-3 h-3 text-blue-400" />
+                        <Database className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                         <span>Database</span>
                       </div>
                       {p.database?.enabled ? (
@@ -260,7 +260,7 @@ export function PartitionsOverviewPanel() {
 
                     <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                       <div className="flex items-center gap-1.5 font-medium text-primary">
-                        <Layers className="w-3 h-3 text-pink-400" />
+                        <Layers className="w-3.5 h-3.5 text-pink-600 dark:text-pink-400" />
                         <span>Qdrant</span>
                       </div>
                       {p.qdrant?.enabled ? (

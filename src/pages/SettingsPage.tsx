@@ -31,29 +31,21 @@ import { ACCENT_SWATCHES, DEFAULT_SETTINGS } from '../shared/defaults';
 import type {
   AppSettings,
   DensityMode,
-  DownloadedInstallerResult,
   LogLevel,
   MonoFontChoice,
   RouteId,
-  StorageBackupInfo,
   ThemeMode,
   WindowControlStyle,
 } from '../shared/types';
 import { api } from '../lib/api';
 import { downloadTextFile, formatBytes } from '../lib/format';
 import {
-  checkForAppUpdate,
   GITHUB_RELEASES_URL,
   getBridgeDiagnostics,
   getDesktopBridgeInfo,
-  installAppUpdate,
-  isAppUpdaterConfigured,
   isTauriRuntime,
-  launchDownloadedInstaller,
   openServerHubHome,
   pingDesktopBridge,
-  type AppUpdateProgress,
-  type AppUpdateStatus,
   type BridgeDiagnosticEntry,
   type TauriRuntimeInfo,
 } from '../lib/tauriBridge';
@@ -109,27 +101,36 @@ export function SettingsPage() {
     refreshRuntimes,
     setRoute,
     setImportConfigModalOpen,
+    updaterConfigured,
+    updateStatus,
+    checkingUpdate,
+    installingUpdate,
+    downloadingInstaller,
+    downloadedInstaller,
+    updateProgress,
+    backups,
+    loadBackups,
+    createManualBackup,
+    checkUpdates,
+    openUpdateWizard,
+    startInAppUpdate,
+    downloadInstallerWithBackup,
+    runDownloadedInstaller,
   } = useServerHub();
   const { pushToast } = useToast();
   const [category, setCategory] = useState<SettingsCategory>('general');
   const [busyStorage, setBusyStorage] = useState(false);
   const [testingOllama, setTestingOllama] = useState(false);
   const [ollamaInfo, setOllamaInfo] = useState<{ reachable: boolean; models: string[]; error?: string } | null>(null);
+  const [testingLlama, setTestingLlama] = useState(false);
+  const [llamaInfo, setLlamaInfo] = useState<{ reachable: boolean; models: string[]; error?: string } | null>(null);
   const [scanningRuntimes, setScanningRuntimes] = useState(false);
   const [bridgeInfo, setBridgeInfo] = useState<TauriRuntimeInfo | null>(null);
   const [bridgeLogs, setBridgeLogs] = useState<BridgeDiagnosticEntry[]>([]);
   const [pingingBridge, setPingingBridge] = useState(false);
   const [runtimeArch, setRuntimeArch] = useState<Awaited<ReturnType<typeof api.getRuntimeArchitecture>> | null>(null);
   const [loadingArch, setLoadingArch] = useState(false);
-  const [updaterConfigured, setUpdaterConfigured] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [downloadingInstaller, setDownloadingInstaller] = useState(false);
-  const [downloadedInstaller, setDownloadedInstaller] = useState<DownloadedInstallerResult | null>(null);
   const [creatingBackup, setCreatingBackup] = useState(false);
-  const [backups, setBackups] = useState<StorageBackupInfo[]>([]);
-  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
-  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
 
   const loadDeveloperTelemetry = async (refresh = false) => {
     setLoadingArch(true);
@@ -146,35 +147,23 @@ export function SettingsPage() {
     }
   };
 
-  const loadBackups = async () => {
-    try {
-      const data = await api.listStorageBackups();
-      setBackups(data.backups || []);
-    } catch {
-      // ignore non-fatal load failure
-    }
-  };
-
   useEffect(() => {
     if (category === 'developer') {
       void loadDeveloperTelemetry(false);
     }
     if (category === 'about') {
-      void isAppUpdaterConfigured().then(setUpdaterConfigured);
       void loadBackups();
     }
-  }, [category, settings.developerMode.preferNativeTauriBridge]);
+  }, [category, loadBackups, settings.developerMode.preferNativeTauriBridge]);
 
   const handleBackupNow = async () => {
     setCreatingBackup(true);
     try {
-      const res = await api.createStorageBackup({
-        reason: 'manual',
-        currentVersion: __APP_VERSION__,
-      });
-      setBackups(res.backups || []);
+      const backup = await createManualBackup();
       await refreshAll();
-      pushToast('success', 'Backup saved to ~/.serverhub/backups', `${formatBytes(res.backup.sizeBytes)} snapshot created`);
+      if (backup) {
+        pushToast('success', 'Backup saved to ~/.serverhub/backups', `${formatBytes(backup.sizeBytes)} snapshot created`);
+      }
     } catch (err) {
       pushToast('error', 'Backup failed', err instanceof Error ? err.message : 'Unable to save backup.');
     } finally {
@@ -190,76 +179,20 @@ export function SettingsPage() {
   };
 
   const handleCheckForUpdates = async () => {
-    setCheckingUpdate(true);
-    setUpdateProgress(null);
-    setDownloadedInstaller(null);
-    try {
-      const result = await checkForAppUpdate();
-      setUpdateStatus(result);
-      if (result.status === 'available') {
-        pushToast('info', `Update v${result.latestVersion} available`, result.canInstallInApp ? 'Ready to backup, download, and install.' : 'You can backup and download the installer directly.');
-      } else if (result.status === 'up-to-date') {
-        pushToast('success', 'ServerHub is up to date', `Version ${result.currentVersion}`);
-      } else if (result.status === 'no-releases') {
-        pushToast('info', 'No GitHub Releases published yet');
-      } else {
-        pushToast('warning', 'Update check failed', result.error || 'Could not reach update feed.');
-      }
-    } finally {
-      setCheckingUpdate(false);
-    }
+    await checkUpdates(false);
   };
 
   const handleInstallUpdate = async () => {
-    setInstallingUpdate(true);
-    setUpdateProgress({ phase: 'downloading', downloaded: 0, total: null, percent: 0 });
-    try {
-      await installAppUpdate(
-        (progress) => setUpdateProgress(progress),
-        async (targetVersion) => {
-          const res = await api.createStorageBackup({
-            reason: 'pre-update',
-            currentVersion: __APP_VERSION__,
-            targetVersion,
-          });
-          setBackups(res.backups || []);
-        }
-      );
-      pushToast('success', 'Update installed', 'Relaunching ServerHub with saved ~/.serverhub data…');
-    } catch (err) {
-      setUpdateProgress(null);
-      pushToast('error', 'Update installation failed', err instanceof Error ? err.message : 'Unable to apply update.');
-    } finally {
-      setInstallingUpdate(false);
-    }
+    await startInAppUpdate();
   };
 
   const handleDownloadInstaller = async () => {
-    setDownloadingInstaller(true);
-    try {
-      const result = await api.downloadLatestInstaller(__APP_VERSION__);
-      setDownloadedInstaller(result);
-      await loadBackups();
-      pushToast(
-        'success',
-        `Downloaded v${result.version}`,
-        `Saved to ~/.serverhub/updates/${result.fileName}${result.sha256Verified ? ' (SHA-256 verified)' : ''}`
-      );
-    } catch (err) {
-      pushToast('error', 'Installer download failed', err instanceof Error ? err.message : 'Unable to download installer.');
-    } finally {
-      setDownloadingInstaller(false);
-    }
+    openUpdateWizard();
+    await downloadInstallerWithBackup();
   };
 
   const handleRunInstaller = async () => {
-    if (!downloadedInstaller) return;
-    const res = await launchDownloadedInstaller(downloadedInstaller.filePath);
-    if (res.ok) {
-      pushToast('info', 'Installer launched', 'Your ~/.serverhub config and database remain preserved.');
-    } else {
-      pushToast('info', 'Run downloaded installer', downloadedInstaller.filePath);
-    }
+    await runDownloadedInstaller();
   };
 
   const handlePingBridge = async () => {
@@ -355,6 +288,21 @@ export function SettingsPage() {
       }
     } finally {
       setTestingOllama(false);
+    }
+  };
+
+  const handleTestLlama = async () => {
+    setTestingLlama(true);
+    try {
+      const status = await api.getLlamaStatus();
+      setLlamaInfo({ reachable: status.reachable, models: status.models, error: status.error });
+      if (status.reachable) {
+        pushToast('success', 'llama.cpp connected', `${status.models.length} model(s) reported`);
+      } else {
+        pushToast('warning', 'llama.cpp offline', status.error || 'Endpoint unreachable');
+      }
+    } finally {
+      setTestingLlama(false);
     }
   };
 
@@ -820,7 +768,7 @@ export function SettingsPage() {
 
               <SettingsRow
                 label="Liquid Glass"
-                description="Frosted translucent glass sidebar, floating toolbar capsules, and specular overlays."
+                description="Off by default. Enables GPU-accelerated clear liquid glass with real optical refraction and specular rim highlights."
               >
                 <Switch
                   checked={settings.appearance.glassEffects}
@@ -1802,6 +1750,105 @@ export function SettingsPage() {
               </SettingsRow>
 
               <SettingsRow
+                label="Local llama.cpp Endpoint"
+                description={
+                  llamaInfo
+                    ? llamaInfo.reachable
+                      ? `Connected: ${llamaInfo.models.length} model(s) loaded`
+                      : `Offline: ${llamaInfo.error || 'llama-server not responding'}`
+                    : 'HTTP endpoint for llama-server /health and /v1/models telemetry.'
+                }
+              >
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label="llama.cpp Endpoint URL"
+                    mono
+                    className="w-56"
+                    placeholder="http://127.0.0.1:8080"
+                    value={settings.integrations.llamaCppUrl ?? 'http://127.0.0.1:8080'}
+                    onChange={(e) => patchSection('integrations', { llamaCppUrl: e.target.value })}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={testingLlama}
+                    onClick={handleTestLlama}
+                  >
+                    Test
+                  </Button>
+                </div>
+              </SettingsRow>
+
+              <SettingsRow
+                label="Ollama Log File Override"
+                description="Optional path to Ollama server.log (leave blank to auto-detect OS default or journalctl)."
+              >
+                <Input
+                  aria-label="Ollama Log File Path"
+                  mono
+                  className="w-64"
+                  placeholder="Auto-detect"
+                  value={settings.integrations.ollamaLogPath ?? ''}
+                  onChange={(e) => patchSection('integrations', { ollamaLogPath: e.target.value })}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="llama.cpp Log File Override"
+                description="Optional path to llama-server log file (leave blank to scan ~/.serverhub/logs and workspace logs/)."
+              >
+                <Input
+                  aria-label="llama.cpp Log File Path"
+                  mono
+                  className="w-64"
+                  placeholder="Auto-detect"
+                  value={settings.integrations.llamaCppLogPath ?? ''}
+                  onChange={(e) => patchSection('integrations', { llamaCppLogPath: e.target.value })}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label="AI VRAM Warning / Critical Thresholds"
+                description="Trigger amber/rose warnings and deduplicated alerts when Ollama or llama.cpp GPU VRAM crosses these percentages."
+              >
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label="VRAM Warning Threshold Percent"
+                    type="number"
+                    min={10}
+                    max={99}
+                    mono
+                    className="w-20"
+                    value={String(settings.integrations.vramWarnThresholdPercent ?? 80)}
+                    onChange={(e) =>
+                      patchSection('integrations', {
+                        vramWarnThresholdPercent: Math.min(99, Math.max(10, Number(e.target.value) || 80)),
+                      })
+                    }
+                  />
+                  <span className="text-[12px] text-muted">% warn</span>
+                  <Input
+                    aria-label="VRAM Critical Threshold Percent"
+                    type="number"
+                    min={15}
+                    max={100}
+                    mono
+                    className="w-20"
+                    value={String(settings.integrations.vramCriticalThresholdPercent ?? 92)}
+                    onChange={(e) =>
+                      patchSection('integrations', {
+                        vramCriticalThresholdPercent: Math.min(
+                          100,
+                          Math.max(15, Number(e.target.value) || 92)
+                        ),
+                      })
+                    }
+                  />
+                  <span className="text-[12px] text-muted">% crit</span>
+                </div>
+              </SettingsRow>
+
+              <SettingsRow
                 label="MCP AI Agent Gateway"
                 description="Manage Model Context Protocol Bearer token, scopes, tools, and live audit log."
               >
@@ -2408,15 +2455,24 @@ export function SettingsPage() {
                         <span className="text-muted">
                           Backs up ~/.serverhub and downloads installer to ~/.serverhub/updates/ with SHA-256 check.
                         </span>
-                        <Button
-                          size="xs"
-                          variant="primary"
-                          loading={downloadingInstaller}
-                          icon={<Download className="w-3.5 h-3.5" />}
-                          onClick={handleDownloadInstaller}
-                        >
-                          Download Installer &amp; Backup
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => openUpdateWizard()}
+                          >
+                            Update Wizard
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            loading={downloadingInstaller}
+                            icon={<Download className="w-3.5 h-3.5" />}
+                            onClick={handleDownloadInstaller}
+                          >
+                            Update Now (Download)
+                          </Button>
+                        </div>
                       </div>
                     )}
                   </div>

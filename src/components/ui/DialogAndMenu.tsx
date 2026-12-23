@@ -31,7 +31,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 apple-backdrop-fade"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 dark:bg-black/55 apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -40,7 +40,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidth} rounded-[24px] border border-border-subtle liquid-glass-panel liquid-glass-modal shadow-2xl overflow-hidden flex flex-col max-h-[88vh] apple-modal-zoom`}
+        className={`w-full ${maxWidth} rounded-[24px] desktop-glass-surface liquid-glass-panel liquid-glass-modal shadow-2xl overflow-hidden flex flex-col max-h-[88vh] apple-modal-zoom`}
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-border-subtle">
           <div>
@@ -53,7 +53,7 @@ export function Dialog({
             aria-label="Close dialog"
             className="apple-btn apple-btn-ghost p-1.5 rounded-full text-muted hover:text-primary cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-[18px] h-[18px]" />
           </button>
         </div>
         <div className="px-5 py-4 overflow-y-auto">{children}</div>

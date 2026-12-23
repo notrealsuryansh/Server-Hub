@@ -1,5 +1,6 @@
 import type {
   ActivityItem,
+  AiProcessTelemetryResponse,
   AlertItem,
   ApiCollectionItem,
   ApiHistoryEntry,
@@ -25,6 +26,9 @@ import type {
   GitWorktree,
   HostMetricsSnapshot,
   IncidentEvent,
+  InstallerDownloadProgress,
+  LocalAiLogsProvider,
+  LocalAiLogsResponse,
   LogEntry,
   ManagedServer,
   McpConfig,
@@ -33,6 +37,7 @@ import type {
   PartitionCollision,
   PortInfo,
   ProcessInfo,
+  ReleaseAssetsResponse,
   RemoteServer,
   ServerGroup,
   ServerPartitionsConfig,
@@ -238,6 +243,19 @@ export const api = {
     request<{ runtimes: DetectedRuntimeInfo[] }>(`/api/runtimes${refresh ? '?refresh=1' : ''}`),
   getOllamaStatus: () =>
     request<{ reachable: boolean; url: string; models: string[]; error?: string }>('/api/ai/ollama/status'),
+  getLlamaStatus: () =>
+    request<{ reachable: boolean; url: string; models: string[]; error?: string }>('/api/ai/llama/status'),
+  unloadOllamaModel: (payload: { model?: string; all?: boolean }) =>
+    request<{
+      ok: boolean;
+      url: string;
+      unloaded: string[];
+      failed: Array<{ model: string; error: string }>;
+      error?: string;
+    }>('/api/ai/ollama/unload', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   analyzeLogsWithAi: (payload: { serverId?: string; mode: 'errors' | 'stacktrace' | 'summary'; model?: string }) =>
     request<{
       source: 'ollama' | 'deterministic';
@@ -508,10 +526,15 @@ export const api = {
 
   listLogs: (serverId = 'all', limit = 500) =>
     request<{ logs: LogEntry[] }>(`/api/logs?serverId=${encodeURIComponent(serverId)}&limit=${limit}`),
+  getLocalAiLogs: (provider: LocalAiLogsProvider = 'all', limit = 300) =>
+    request<LocalAiLogsResponse>(
+      `/api/logs/local-ai?provider=${encodeURIComponent(provider)}&limit=${limit}`
+    ),
   clearLogs: (serverId = 'all') =>
     request<{ ok: boolean }>(`/api/logs?serverId=${encodeURIComponent(serverId)}`, { method: 'DELETE' }),
 
-  listProcesses: () => request<{ processes: ProcessInfo[] }>('/api/processes'),
+  listProcesses: () =>
+    request<{ processes: ProcessInfo[]; aiTelemetry?: AiProcessTelemetryResponse }>('/api/processes'),
   killProcess: (pid: number, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') =>
     request<{ ok: boolean }>(`/api/processes/${pid}/kill`, {
       method: 'POST',
@@ -676,11 +699,101 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  downloadLatestInstaller: (currentVersion: string) =>
+  listReleaseAssets: () => request<ReleaseAssetsResponse>('/api/updates/assets'),
+  downloadLatestInstaller: (currentVersion: string, assetName?: string, forceRedownload?: boolean) =>
     request<DownloadedInstallerResult>('/api/updates/download', {
       method: 'POST',
-      body: JSON.stringify({ currentVersion }),
+      body: JSON.stringify({ currentVersion, assetName, forceRedownload }),
     }),
+  getLocalInstallerDownloadUrl: (fileName: string) =>
+    apiUrl(`/api/updates/file/${encodeURIComponent(fileName)}`),
+  streamDownloadInstaller: async (options: {
+    currentVersion: string;
+    assetName?: string;
+    forceRedownload?: boolean;
+    signal?: AbortSignal;
+    onProgress?: (progress: InstallerDownloadProgress) => void;
+    onBackup?: (backup: StorageBackupResult) => void;
+  }): Promise<DownloadedInstallerResult> => {
+    const res = await fetch(apiUrl('/api/updates/download/stream'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        currentVersion: options.currentVersion,
+        assetName: options.assetName,
+        forceRedownload: options.forceRedownload,
+      }),
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) msg = body.error;
+      } catch {
+        // ignore parse error
+      }
+      throw new Error(msg);
+    }
+    if (!res.body) {
+      throw new Error('Server did not return a download stream.');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: DownloadedInstallerResult | null = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const evt = JSON.parse(line) as
+          | ({ type: 'progress' } & InstallerDownloadProgress)
+          | { type: 'backup'; backup: StorageBackupResult }
+          | { type: 'ready'; result: DownloadedInstallerResult }
+          | { type: 'error'; error: string };
+
+        if (evt.type === 'progress') {
+          options.onProgress?.({
+            phase: evt.phase,
+            fileName: evt.fileName,
+            downloaded: evt.downloaded,
+            total: evt.total,
+            percent: evt.percent,
+            speedBytesPerSec: evt.speedBytesPerSec,
+            etaSeconds: evt.etaSeconds,
+            message: evt.message,
+          });
+        } else if (evt.type === 'backup') {
+          options.onBackup?.(evt.backup);
+        } else if (evt.type === 'ready') {
+          finalResult = evt.result;
+        } else if (evt.type === 'error') {
+          throw new Error(evt.error || 'Installer download failed.');
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const evt = JSON.parse(buffer.trim()) as
+        | { type: 'ready'; result: DownloadedInstallerResult }
+        | { type: 'error'; error: string };
+      if (evt.type === 'ready') finalResult = evt.result;
+      else if (evt.type === 'error') throw new Error(evt.error || 'Installer download failed.');
+    }
+
+    if (!finalResult) {
+      throw new Error('Download stream ended before completing.');
+    }
+    return finalResult;
+  },
   exportConfig: () => request<Record<string, unknown>>('/api/config/export'),
   importConfig: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>('/api/config/import', {

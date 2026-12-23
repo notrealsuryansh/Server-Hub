@@ -228,17 +228,17 @@ export function ServersPage() {
     return (
       <div className="flex flex-wrap items-center gap-1 mt-1">
         {p.redis?.enabled && (
-          <span className="px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/25 font-mono text-[10px] text-rose-300">
+          <span className="px-1.5 py-0.5 rounded bg-rose-500/12 border border-rose-500/25 font-mono text-[10px] text-rose-700 dark:text-rose-300">
             Redis db{p.redis.dbIndex}
           </span>
         )}
         {p.database?.enabled && (
-          <span className="px-1.5 py-0.2 rounded bg-blue-500/10 border border-blue-500/25 font-mono text-[10px] text-blue-300">
+          <span className="px-1.5 py-0.5 rounded bg-blue-500/12 border border-blue-500/25 font-mono text-[10px] text-blue-700 dark:text-blue-300">
             {p.database.engine}
           </span>
         )}
         {p.qdrant?.enabled && (
-          <span className="px-1.5 py-0.2 rounded bg-pink-500/10 border border-pink-500/25 font-mono text-[10px] text-pink-300">
+          <span className="px-1.5 py-0.5 rounded bg-pink-500/12 border border-pink-500/25 font-mono text-[10px] text-pink-700 dark:text-pink-300">
             Qdrant
           </span>
         )}
@@ -891,7 +891,7 @@ export function ServersPage() {
 
                   <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                     <div className="flex items-center gap-1.5 font-medium text-primary">
-                      <Layers className="w-3.5 h-3.5 text-rose-400" />
+                      <Layers className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                       <span>Redis</span>
                     </div>
                     {p.redis?.enabled ? (
@@ -906,7 +906,7 @@ export function ServersPage() {
 
                   <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                     <div className="flex items-center gap-1.5 font-medium text-primary">
-                      <Database className="w-3.5 h-3.5 text-blue-400" />
+                      <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                       <span>Database</span>
                     </div>
                     {p.database?.enabled ? (
@@ -925,7 +925,7 @@ export function ServersPage() {
 
                   <div className="rounded-lg border border-border-subtle bg-elevated/35 p-2.5 space-y-1">
                     <div className="flex items-center gap-1.5 font-medium text-primary">
-                      <Layers className="w-3.5 h-3.5 text-pink-400" />
+                      <Layers className="w-4 h-4 text-pink-600 dark:text-pink-400" />
                       <span>Qdrant Vector DB</span>
                     </div>
                     {p.qdrant?.enabled ? (

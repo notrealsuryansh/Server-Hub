@@ -68,7 +68,7 @@ export function DataTable<T>({
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left">
           <thead>
-            <tr className="border-b border-border-subtle bg-elevated/40">
+            <tr className="border-b border-border-subtle bg-elevated/65">
               {columns.map((col) => {
                 const isSorted = sortCol === col.key;
                 return (
@@ -90,12 +90,12 @@ export function DataTable<T>({
                         <span>{col.header}</span>
                         {isSorted ? (
                           sortDir === 'asc' ? (
-                            <ArrowUp className="w-3 h-3 text-accent" />
+                            <ArrowUp className="w-3.5 h-3.5 text-accent" />
                           ) : (
-                            <ArrowDown className="w-3 h-3 text-accent" />
+                            <ArrowDown className="w-3.5 h-3.5 text-accent" />
                           )
                         ) : (
-                          <ArrowUpDown className="w-3 h-3 text-muted opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-muted opacity-60" />
                         )}
                       </button>
                     ) : (

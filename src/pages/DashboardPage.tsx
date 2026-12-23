@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Cpu,
+  Download,
   HardDrive,
   MemoryStick,
   Play,
@@ -43,6 +44,10 @@ export function DashboardPage() {
     startServer,
     stopServer,
     restartServer,
+    updateStatus,
+    updateBannerDismissed,
+    openUpdateWizard,
+    dismissUpdateBanner,
   } = useServerHub();
 
   const runningCount = servers.filter((s) => s.status === 'running').length;
@@ -170,6 +175,38 @@ export function DashboardPage() {
         </div>
       </div>
 
+      {/* Update Available Banner */}
+      {updateStatus?.status === 'available' && !updateBannerDismissed && (
+        <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-fill)]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-[var(--accent-fill)]/20 border border-[var(--accent)]/35 flex items-center justify-center text-[var(--accent-text)] shrink-0 mt-0.5">
+              <Download className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-primary">
+                ServerHub v{updateStatus.latestVersion} is ready to install
+              </div>
+              <div className="text-[12px] text-secondary mt-0.5">
+                Current version: v{updateStatus.currentVersion} · Automatically backs up <span className="font-mono">~/.serverhub</span> before updating.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button size="xs" variant="ghost" onClick={dismissUpdateBanner}>
+              Later
+            </Button>
+            <Button
+              size="xs"
+              variant="primary"
+              icon={<Download className="w-3.5 h-3.5" />}
+              onClick={() => openUpdateWizard({ autoStart: true })}
+            >
+              Update Now
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Real Host & Fleet Operational Strip */}
       {loading && !metrics ? (
         <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 xl:grid-cols-4" />
@@ -178,7 +215,7 @@ export function DashboardPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Host CPU</span>
-              <Cpu className="w-4 h-4 text-accent" />
+              <Cpu className="w-5 h-5 text-accent" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
               {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
@@ -195,7 +232,7 @@ export function DashboardPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Host Memory</span>
-              <MemoryStick className="w-4 h-4 text-sky-400" />
+              <MemoryStick className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
               {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
@@ -210,7 +247,7 @@ export function DashboardPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Disk & Uptime</span>
-              <HardDrive className="w-4 h-4 text-indigo-400" />
+              <HardDrive className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary">
               {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}

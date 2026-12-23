@@ -29,6 +29,7 @@ export type ServerRuntime =
   | 'dotnet'
   | 'ruby'
   | 'ollama'
+  | 'llama-cpp'
   | 'redis'
   | 'postgres'
   | 'mysql'
@@ -204,6 +205,62 @@ export interface ProcessInfo {
   command: string;
   isProtected: boolean;
   managedServerId: string | null;
+  aiRuntime?: 'ollama' | 'llama-cpp' | null;
+  gpuVramMb?: number | null;
+}
+
+export interface GpuDeviceInfo {
+  index: number;
+  name: string;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  utilizationPercent: number | null;
+  source: 'nvidia-smi' | 'rocm-smi';
+}
+
+export interface AiLoadedModelInfo {
+  name: string;
+  sizeTotalMb: number | null;
+  sizeVramMb: number | null;
+  gpuSharePercent: number | null;
+}
+
+export interface AiVramAlert {
+  level: 'none' | 'warning' | 'critical';
+  percent: number | null;
+  thresholdPercent: number;
+  message: string;
+}
+
+export interface AiRuntimeTelemetry {
+  id: 'ollama' | 'llama-cpp';
+  label: string;
+  reachable: boolean;
+  endpoint: string;
+  processCount: number;
+  pids: number[];
+  cpuPercent: number | null;
+  ramMb: number | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  vramSource: 'nvidia-smi' | 'ollama-api' | 'unavailable';
+  loadedModels: AiLoadedModelInfo[];
+  note: string | null;
+  vramAlert?: AiVramAlert;
+  recentOomWarning?: string | null;
+}
+
+export interface AiProcessTelemetryResponse {
+  sampledAt: string;
+  gpuAvailable: boolean;
+  gpuSource: 'nvidia-smi' | 'rocm-smi' | 'none';
+  gpus: GpuDeviceInfo[];
+  totalVramUsedMb: number | null;
+  totalVramMb: number | null;
+  vramWarnThresholdPercent?: number;
+  vramCriticalThresholdPercent?: number;
+  ollama: AiRuntimeTelemetry;
+  llamaCpp: AiRuntimeTelemetry;
 }
 
 export interface PortInfo {
@@ -383,6 +440,11 @@ export interface AppSettings {
     dockerIntegration: boolean;
     ollamaUrl: string;
     ollamaModel: string;
+    llamaCppUrl?: string;
+    ollamaLogPath?: string;
+    llamaCppLogPath?: string;
+    vramWarnThresholdPercent?: number;
+    vramCriticalThresholdPercent?: number;
     webhookUrl: string;
   };
   developerMode: {
@@ -457,7 +519,47 @@ export interface DownloadedInstallerResult {
   sha256Verified: boolean;
   downloadUrl: string;
   releaseUrl: string;
+  alreadyCached?: boolean;
   backup: StorageBackupResult;
+}
+
+export interface ReleaseAssetInfo {
+  name: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  platform: 'windows' | 'macos' | 'linux' | 'other';
+  arch: 'arm64' | 'x64' | 'universal' | null;
+  kind: 'installer' | 'archive' | 'checksum' | 'other';
+  recommended: boolean;
+  downloaded: boolean;
+  localPath: string | null;
+  localSizeBytes: number | null;
+}
+
+export interface ReleaseAssetsResponse {
+  ok: boolean;
+  version: string | null;
+  releaseUrl: string;
+  publishedAt: string | null;
+  notes: string;
+  hostPlatform: string;
+  hostArch: string;
+  updatesDir: string;
+  recommendedAssetName: string | null;
+  hasChecksumFile: boolean;
+  assets: ReleaseAssetInfo[];
+  error?: string;
+}
+
+export interface InstallerDownloadProgress {
+  phase: 'resolving' | 'backup' | 'downloading' | 'verifying' | 'ready' | 'error';
+  fileName?: string;
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  message?: string;
 }
 
 export interface McpPermissions {
@@ -805,3 +907,28 @@ export interface DockerOverview {
   stacks: DockerComposeStack[];
 }
 
+export type LocalAiLogsProvider = 'all' | 'ollama' | 'llama-cpp';
+
+export interface LocalAiLogSourceStatus {
+  id: 'ollama' | 'llama-cpp';
+  label: string;
+  reachable: boolean;
+  endpoint: string;
+  models: string[];
+  error: string | null;
+  logSourceType: 'file' | 'journalctl' | 'managed' | 'none';
+  logPath: string | null;
+  checkedPaths: string[];
+  lineCount: number;
+  note: string | null;
+}
+
+export interface LocalAiLogsResponse {
+  provider: LocalAiLogsProvider;
+  sources: {
+    ollama: LocalAiLogSourceStatus;
+    llamaCpp: LocalAiLogSourceStatus;
+  };
+  logs: LogEntry[];
+  fetchedAt: string;
+}

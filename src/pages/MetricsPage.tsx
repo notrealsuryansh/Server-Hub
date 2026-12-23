@@ -73,7 +73,7 @@ export function MetricsPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>CPU Usage</span>
-              <Cpu className="w-4 h-4 text-accent" />
+              <Cpu className="w-5 h-5 text-accent" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
               {metrics ? `${metrics.cpuPercent.toFixed(1)}%` : '—'}
@@ -90,7 +90,7 @@ export function MetricsPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Memory</span>
-              <MemoryStick className="w-4 h-4 text-sky-400" />
+              <MemoryStick className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
               {metrics ? `${metrics.ramPercent.toFixed(1)}%` : '—'}
@@ -103,7 +103,7 @@ export function MetricsPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Network I/O</span>
-              <Network className="w-4 h-4 text-emerald-400" />
+              <Network className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
               {metrics ? `${metrics.networkRxKbps.toFixed(1)} KB/s` : '—'}
@@ -116,7 +116,7 @@ export function MetricsPage() {
           <div className="rounded-xl border border-border-subtle bg-surface p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Filesystem</span>
-              <HardDrive className="w-4 h-4 text-indigo-400" />
+              <HardDrive className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             </div>
             <div className="text-[22px] font-semibold font-mono tabular-nums text-primary mt-1.5">
               {metrics ? `${metrics.diskPercent.toFixed(0)}%` : '—'}

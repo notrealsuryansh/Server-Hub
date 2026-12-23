@@ -12,6 +12,7 @@ export default defineConfig(async () => {
   // @ts-expect-error packageJson is an intentional resolver input.
   const appVersion = await resolveReleaseVersion({ packageJson });
   return {
+    base: './',
     define: { __APP_VERSION__: JSON.stringify(appVersion) },
     plugins: [
       react(),
@@ -35,6 +36,10 @@ export default defineConfig(async () => {
         },
       },
     ],
+    esbuild: {
+      drop: ['debugger' as const],
+      pure: ['console.log', 'console.debug'],
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -12,6 +12,71 @@ import { formatMb } from '../../lib/format';
 import type { ManagedServer, RouteId } from '../../shared/types';
 import { RuntimeIcon } from './RuntimeIcon';
 
+export function LiquidGlassSvgFilters() {
+  return (
+    <svg
+      width="0"
+      height="0"
+      aria-hidden="true"
+      focusable="false"
+      className="pointer-events-none fixed top-0 left-0 w-0 h-0 overflow-hidden"
+    >
+      <defs>
+        <filter
+          id="liquid-glass-lens"
+          x="-8%"
+          y="-8%"
+          width="116%"
+          height="116%"
+          colorInterpolationFilters="sRGB"
+        >
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.011 0.014"
+            numOctaves="2"
+            seed="7"
+            result="noise"
+          />
+          <feGaussianBlur in="noise" stdDeviation="4" result="smoothNoise" />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="smoothNoise"
+            scale="14"
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="refracted"
+          />
+        </filter>
+        <filter
+          id="liquid-glass-lens-pill"
+          x="-6%"
+          y="-6%"
+          width="112%"
+          height="112%"
+          colorInterpolationFilters="sRGB"
+        >
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.02 0.024"
+            numOctaves="2"
+            seed="11"
+            result="noise"
+          />
+          <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise" />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="smoothNoise"
+            scale="7"
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="refracted"
+          />
+        </filter>
+      </defs>
+    </svg>
+  );
+}
+
 export function TrafficLightControls({
   onClose,
   onMinimize,
@@ -273,7 +338,7 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
                   <span className="text-[12.5px] sm:text-[13px] font-semibold text-primary truncate max-w-[100px] min-[420px]:max-w-[160px] sm:max-w-[220px]">
                     {activeServer.name}
                   </span>
-                  <ChevronUp className={`w-3.5 h-3.5 text-muted shrink-0 transition-transform ${switcherOpen ? 'rotate-180' : ''}`} />
+                  <ChevronUp className={`w-4 h-4 text-muted shrink-0 transition-transform ${switcherOpen ? 'rotate-180' : ''}`} />
                 </div>
                 <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-secondary truncate">
                   <span className={running ? 'text-success' : 'text-muted'}>
@@ -298,12 +363,12 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
               disabled={busyAction !== null}
               aria-label={running ? `Stop ${activeServer.name}` : `Start ${activeServer.name}`}
               title={running ? 'Stop Server' : 'Start Server'}
-              className="apple-btn apple-btn-primary w-9 h-9 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
+              className="apple-btn apple-btn-primary w-10 h-10 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
             >
               {running ? (
-                <Square className="w-3.5 h-3.5 fill-current" />
+                <Square className="w-4 h-4 fill-current" />
               ) : (
-                <Play className="w-4 h-4 fill-current ml-0.5" />
+                <Play className="w-[18px] h-[18px] fill-current ml-0.5" />
               )}
             </button>
 
@@ -313,13 +378,13 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
               disabled={busyAction !== null}
               aria-label={`Restart ${activeServer.name}`}
               title="Restart Server"
-              className="apple-btn apple-btn-outline w-8 h-8 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
+              className="apple-btn apple-btn-outline w-9 h-9 rounded-full inline-flex items-center justify-center disabled:opacity-50 cursor-pointer"
             >
-              <RotateCw className={`w-3.5 h-3.5 ${busyAction === 'restart' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+              <RotateCw className={`w-4 h-4 ${busyAction === 'restart' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             </button>
           </div>
 
-          <span aria-hidden="true" className="hidden sm:block h-6 w-px bg-[var(--glass-border)] opacity-70 shrink-0" />
+          <span aria-hidden="true" className="hidden sm:block h-6 w-px bg-border-subtle shrink-0" />
 
           {/* Right: Quick Destinations (Logs, Terminal, Servers) */}
           <div className="flex items-center gap-1 shrink-0">
@@ -328,9 +393,9 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
               onClick={() => onNavigate('logs')}
               aria-label="Open Logs"
               title="Open Logs"
-              className="apple-btn apple-btn-ghost h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
+              className="apple-btn apple-btn-ghost h-9 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
             >
-              <ScrollText className="w-3.5 h-3.5" />
+              <ScrollText className="w-4 h-4" />
               <span className="hidden md:inline">Logs</span>
             </button>
 
@@ -339,9 +404,9 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
               onClick={() => onNavigate('terminal')}
               aria-label="Open Terminal"
               title="Open Terminal"
-              className="apple-btn apple-btn-ghost h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
+              className="apple-btn apple-btn-ghost h-9 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer whitespace-nowrap"
             >
-              <Terminal className="w-3.5 h-3.5" />
+              <Terminal className="w-4 h-4" />
               <span className="hidden md:inline">Terminal</span>
             </button>
 
@@ -350,9 +415,9 @@ export const FloatingServerControlBar = React.memo(function FloatingServerContro
               onClick={() => onNavigate('servers')}
               aria-label="All Servers"
               title="Manage Servers"
-              className="apple-btn apple-btn-outline w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
+              className="apple-btn apple-btn-outline w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer"
             >
-              <Server className="w-3.5 h-3.5" />
+              <Server className="w-4 h-4" />
             </button>
           </div>
         </LiquidGlassBar>

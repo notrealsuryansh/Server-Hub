@@ -246,7 +246,7 @@ export function DoctorPage() {
                       ) : item.severity === 'ok' ? (
                         <CheckCircle2 className="w-4 h-4 text-success" />
                       ) : (
-                        <Info className="w-4 h-4 text-sky-400" />
+                        <Info className="w-4 h-4 text-sky-600 dark:text-sky-400" />
                       )}
                     </span>
                     <div className="min-w-0 space-y-1">

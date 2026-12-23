@@ -2,6 +2,9 @@
   "name": "serverhub",
   "private": true,
   "version": "1.0.0",
+  "description": "ServerHub — Universal local-first desktop server manager for processes, logs, telemetry, ports, and Docker.",
+  "author": "Suryansh Mishra <mishrasuryansh179@gmail.com>",
+  "homepage": "https://github.com/notrealsuryansh/Server-Hub",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

@@ -217,7 +217,7 @@ export function PartitionEditor({
       <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers className="w-3.5 h-3.5 text-rose-400" />
+            <Layers className="w-4 h-4 text-rose-600 dark:text-rose-400" />
             <span className="text-[13px] font-medium text-primary">Redis Partition</span>
           </div>
           <Switch
@@ -269,7 +269,7 @@ export function PartitionEditor({
       <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Database className="w-3.5 h-3.5 text-blue-400" />
+            <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <span className="text-[13px] font-medium text-primary">Database Partition</span>
           </div>
           <Switch
@@ -367,7 +367,7 @@ export function PartitionEditor({
       <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers className="w-3.5 h-3.5 text-pink-400" />
+            <Layers className="w-4 h-4 text-pink-600 dark:text-pink-400" />
             <span className="text-[13px] font-medium text-primary">Qdrant Vector DB Partition</span>
           </div>
           <Switch

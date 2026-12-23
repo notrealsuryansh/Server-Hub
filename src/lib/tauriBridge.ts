@@ -227,6 +227,11 @@ export async function nativeWindowCloseOrHide(hideToTray: boolean, onWebFallback
   );
 }
 
+export async function nativeShowMainWindow() {
+  if (!isTauriRuntime()) return;
+  await invokeTauriCommand('show_main_window');
+}
+
 let lastAppliedNativeGlass: boolean | null = null;
 
 export async function syncNativeLiquidGlass({
@@ -538,6 +543,15 @@ export async function openServerHubHome(): Promise<{ ok: boolean; path?: string;
   }
   const res = await invokeTauriCommand<string>('open_serverhub_home');
   return res.ok ? { ok: true, path: res.data } : { ok: false, error: res.error };
+}
+
+export async function openServerHubUpdatesDir(): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (!isTauriRuntime()) {
+    return { ok: false, error: 'Available in desktop app only' };
+  }
+  const res = await invokeTauriCommand<string>('open_updates_folder');
+  if (res.ok) return { ok: true, path: res.data };
+  return openServerHubHome();
 }
 
 export async function launchDownloadedInstaller(filePath: string): Promise<{ ok: boolean; error?: string }> {

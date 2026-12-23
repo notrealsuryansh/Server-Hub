@@ -38,7 +38,17 @@ import {
   writeWorkspaceFile,
 } from './server/fileService';
 import { batchSaveServers, discoverWorkspaceConfigs } from './server/importDiscovery';
-import { analyzeLogsWithOllama, checkOllamaStatus } from './server/ollamaService';
+import { enrichProcessesWithAiTelemetry } from './server/aiProcessMetrics';
+import {
+  checkLlamaCppStatus,
+  detectOomWarning,
+  getLocalAiLogs,
+} from './server/localAiLogsService';
+import {
+  analyzeLogsWithOllama,
+  checkOllamaStatus,
+  unloadOllamaModels,
+} from './server/ollamaService';
 import { orderServersByDependencies, ProcessManager } from './server/processManager';
 import { probeRemoteTcp, validateRemoteHost } from './server/remoteService';
 import { detectInstalledRuntimes } from './server/runtimeDetector';
@@ -953,6 +963,31 @@ async function bootstrap() {
     res.json(status);
   });
 
+  app.post('/api/ai/ollama/unload', async (req, res) => {
+    const settings = store.getSettings();
+    const body = (req.body || {}) as { model?: unknown; all?: unknown };
+    const all = Boolean(body.all);
+    const model = typeof body.model === 'string' ? body.model : undefined;
+    const result = await unloadOllamaModels({
+      ollamaUrl: settings.integrations.ollamaUrl,
+      model,
+      all,
+    });
+    if (!result.ok && result.unloaded.length === 0) {
+      res.status(result.error?.includes('valid model') ? 400 : 502).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/ai/llama/status', async (_req, res) => {
+    const settings = store.getSettings();
+    const status = await checkLlamaCppStatus(
+      settings.integrations.llamaCppUrl || process.env.LLAMA_CPP_URL || 'http://127.0.0.1:8080'
+    );
+    res.json(status);
+  });
+
   app.post('/api/ai/ollama/analyze', async (req, res) => {
     const settings = store.getSettings();
     const { serverId = 'all', mode = 'errors', model } = req.body as {
@@ -960,7 +995,31 @@ async function bootstrap() {
       mode?: 'errors' | 'stacktrace' | 'summary';
       model?: string;
     };
-    const logs = processManager.getLogs({ serverId, limit: 200 });
+    let logs = processManager.getLogs({ serverId, limit: 200 });
+    if (serverId === 'external-ollama' || serverId === 'external-llama-cpp' || serverId === 'local-ai') {
+      const localAi = await getLocalAiLogs({
+        provider:
+          serverId === 'external-ollama'
+            ? 'ollama'
+            : serverId === 'external-llama-cpp'
+            ? 'llama-cpp'
+            : 'all',
+        limit: 200,
+        ollamaUrl: settings.integrations.ollamaUrl,
+        llamaUrl: settings.integrations.llamaCppUrl,
+        ollamaLogPath: settings.integrations.ollamaLogPath,
+        llamaCppLogPath: settings.integrations.llamaCppLogPath,
+        workspaceRoot: WORKSPACE_ROOT,
+        managedLogs: processManager.getLogs({ serverId: 'all', limit: 400 }),
+        managedServers: processManager.listServers().map((s) => ({
+          id: s.id,
+          name: s.name,
+          runtime: s.runtime,
+          command: s.command,
+        })),
+      });
+      logs = localAi.logs;
+    }
     const result = await analyzeLogsWithOllama({
       ollamaUrl: settings.integrations.ollamaUrl,
       model: model || settings.integrations.ollamaModel,
@@ -1675,10 +1734,204 @@ async function bootstrap() {
     res.json({ ok: true });
   });
 
+  app.get('/api/logs/local-ai', async (req, res) => {
+    try {
+      const rawProvider = typeof req.query.provider === 'string' ? req.query.provider : 'all';
+      const provider =
+        rawProvider === 'ollama' || rawProvider === 'llama-cpp' ? rawProvider : 'all';
+      const limit = Number(req.query.limit) || 300;
+      const settings = store.getSettings();
+      const result = await getLocalAiLogs({
+        provider,
+        limit,
+        ollamaUrl: settings.integrations.ollamaUrl,
+        llamaUrl: settings.integrations.llamaCppUrl,
+        ollamaLogPath: settings.integrations.ollamaLogPath,
+        llamaCppLogPath: settings.integrations.llamaCppLogPath,
+        workspaceRoot: WORKSPACE_ROOT,
+        managedLogs: processManager.getLogs({ serverId: 'all', limit: 500 }),
+        managedServers: processManager.listServers().map((s) => ({
+          id: s.id,
+          name: s.name,
+          runtime: s.runtime,
+          command: s.command,
+        })),
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to read local AI logs.',
+      });
+    }
+  });
+
+  app.get('/api/logs/local-ai/stream', (req, res) => {
+    const rawProvider = typeof req.query.provider === 'string' ? req.query.provider : 'all';
+    const provider =
+      rawProvider === 'ollama' || rawProvider === 'llama-cpp' ? rawProvider : 'all';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 350, 20), 1000);
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    let closed = false;
+    let lastSignature = '';
+    let inFlight = false;
+
+    const pushSnapshot = async () => {
+      if (closed || inFlight) return;
+      inFlight = true;
+      try {
+        const settings = store.getSettings();
+        const result = await getLocalAiLogs({
+          provider,
+          limit,
+          ollamaUrl: settings.integrations.ollamaUrl,
+          llamaUrl: settings.integrations.llamaCppUrl,
+          ollamaLogPath: settings.integrations.ollamaLogPath,
+          llamaCppLogPath: settings.integrations.llamaCppLogPath,
+          workspaceRoot: WORKSPACE_ROOT,
+          managedLogs: processManager.getLogs({ serverId: 'all', limit: 500 }),
+          managedServers: processManager.listServers().map((s) => ({
+            id: s.id,
+            name: s.name,
+            runtime: s.runtime,
+            command: s.command,
+          })),
+        });
+        if (closed) return;
+        const lastLog = result.logs[result.logs.length - 1];
+        const sig = [
+          result.logs.length,
+          lastLog?.id || '',
+          lastLog?.message || '',
+          result.sources.ollama.reachable ? 1 : 0,
+          result.sources.ollama.logPath || '',
+          result.sources.ollama.models.length,
+          result.sources.llamaCpp.reachable ? 1 : 0,
+          result.sources.llamaCpp.logPath || '',
+          result.sources.llamaCpp.models.length,
+        ].join('|');
+        if (sig !== lastSignature) {
+          lastSignature = sig;
+          res.write(`event: local-ai-logs\ndata: ${JSON.stringify(result)}\n\n`);
+        } else {
+          res.write(': ping\n\n');
+        }
+      } catch (err) {
+        if (!closed) {
+          res.write(
+            `event: stream-error\ndata: ${JSON.stringify({
+              error: err instanceof Error ? err.message : 'Unable to read local AI logs.',
+            })}\n\n`
+          );
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pushSnapshot();
+    const timer = setInterval(() => {
+      void pushSnapshot();
+    }, 2000);
+
+    req.on('close', () => {
+      closed = true;
+      clearInterval(timer);
+    });
+  });
+
   // Processes & Ports
+  const lastAiAlertAt = new Map<string, number>();
+  const AI_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
+
   app.get('/api/processes', async (_req, res) => {
-    const processes = await listOsProcesses(processManager.getManagedPidMap());
-    res.json({ processes });
+    const rawProcesses = await listOsProcesses(processManager.getManagedPidMap());
+    const settings = store.getSettings();
+    const recentLogs = await getLocalAiLogs({
+      provider: 'all',
+      limit: 60,
+      ollamaUrl: settings.integrations.ollamaUrl,
+      llamaUrl: settings.integrations.llamaCppUrl,
+      ollamaLogPath: settings.integrations.ollamaLogPath,
+      llamaCppLogPath: settings.integrations.llamaCppLogPath,
+      workspaceRoot: WORKSPACE_ROOT,
+      managedLogs: processManager.getLogs({ serverId: 'all', limit: 200 }),
+      managedServers: processManager.listServers().map((s) => ({
+        id: s.id,
+        name: s.name,
+        runtime: s.runtime,
+        command: s.command,
+      })),
+    }).catch(() => null);
+
+    const recentOllamaOom = recentLogs
+      ? detectOomWarning(recentLogs.logs.filter((l) => l.runtime === 'ollama'))
+      : null;
+    const recentLlamaOom = recentLogs
+      ? detectOomWarning(recentLogs.logs.filter((l) => l.runtime === 'llama-cpp'))
+      : null;
+
+    const { processes, aiTelemetry } = await enrichProcessesWithAiTelemetry({
+      processes: rawProcesses,
+      ollamaUrl: settings.integrations.ollamaUrl,
+      llamaUrl: settings.integrations.llamaCppUrl,
+      vramWarnThresholdPercent: settings.integrations.vramWarnThresholdPercent,
+      vramCriticalThresholdPercent: settings.integrations.vramCriticalThresholdPercent,
+      recentOllamaOom,
+      recentLlamaOom,
+    });
+
+    // Emit deduplicated real VRAM threshold & OOM alerts
+    const now = Date.now();
+    let alertsChanged = false;
+    for (const rt of [aiTelemetry.ollama, aiTelemetry.llamaCpp]) {
+      if (rt.vramAlert && rt.vramAlert.level !== 'none') {
+        const key = `vram:${rt.id}:${rt.vramAlert.level}`;
+        const prev = lastAiAlertAt.get(key) || 0;
+        if (now - prev >= AI_ALERT_COOLDOWN_MS) {
+          lastAiAlertAt.set(key, now);
+          store.addAlert({
+            id: crypto.randomUUID(),
+            severity: rt.vramAlert.level === 'critical' ? 'critical' : 'warning',
+            source: rt.label,
+            title:
+              rt.vramAlert.level === 'critical'
+                ? `${rt.label} VRAM critical (${rt.vramAlert.percent}%)`
+                : `${rt.label} VRAM high (${rt.vramAlert.percent}%)`,
+            message: rt.vramAlert.message,
+            createdAt: new Date().toISOString(),
+            acknowledged: false,
+          });
+          alertsChanged = true;
+        }
+      }
+      if (rt.recentOomWarning) {
+        const key = `oom:${rt.id}:${rt.recentOomWarning.slice(0, 64)}`;
+        const prev = lastAiAlertAt.get(key) || 0;
+        if (now - prev >= AI_ALERT_COOLDOWN_MS) {
+          lastAiAlertAt.set(key, now);
+          store.addAlert({
+            id: crypto.randomUUID(),
+            severity: 'critical',
+            source: rt.label,
+            title: `${rt.label} OOM / memory warning detected`,
+            message: rt.recentOomWarning,
+            createdAt: new Date().toISOString(),
+            acknowledged: false,
+          });
+          alertsChanged = true;
+        }
+      }
+    }
+    if (alertsChanged) {
+      broadcastEvent('alerts', store.listAlerts());
+    }
+
+    res.json({ processes, aiTelemetry });
   });
 
   app.post('/api/processes/:pid/kill', (req, res) => {
@@ -2179,152 +2432,687 @@ async function bootstrap() {
     });
   });
 
-  app.post('/api/updates/download', async (req, res) => {
+  // Release Updater: asset discovery, streaming download with SHA-256, and safe local file serve
+  type GithubReleasePayload = {
+    tag_name?: string;
+    html_url?: string;
+    published_at?: string;
+    body?: string;
+    assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
+  };
+
+  const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/notrealsuryansh/Server-Hub/releases/latest';
+  const GITHUB_RELEASES_FALLBACK_URL = 'https://github.com/notrealsuryansh/Server-Hub/releases/latest';
+
+  const isTrustedGithubUrl = (rawUrl: string): boolean => {
     try {
-      const body = (req.body || {}) as { currentVersion?: string };
-      const currentVersion = String(body.currentVersion || '1.0.0').trim() || '1.0.0';
-      const relRes = await fetch('https://api.github.com/repos/notrealsuryansh/Server-Hub/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ServerHub-Updater' },
-        signal: AbortSignal.timeout(15000),
+      const parsed = new URL(rawUrl);
+      return (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'github.com' || parsed.hostname === 'objects.githubusercontent.com')
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const sanitizeAssetFileName = (name: string): string =>
+    path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const classifyReleaseAsset = (
+    name: string
+  ): {
+    platform: 'windows' | 'macos' | 'linux' | 'other';
+    arch: 'arm64' | 'x64' | 'universal' | null;
+    kind: 'installer' | 'archive' | 'checksum' | 'other';
+  } => {
+    const lower = name.toLowerCase();
+    let kind: 'installer' | 'archive' | 'checksum' | 'other' = 'other';
+    if (lower === 'sha256sums.txt' || lower.endsWith('.sha256') || lower.endsWith('.sig')) {
+      kind = 'checksum';
+    } else if (
+      lower.endsWith('.exe') ||
+      lower.endsWith('.msi') ||
+      lower.endsWith('.dmg') ||
+      lower.endsWith('.pkg') ||
+      lower.endsWith('.appimage') ||
+      lower.endsWith('.deb') ||
+      lower.endsWith('.rpm')
+    ) {
+      kind = 'installer';
+    } else if (lower.endsWith('.zip') || lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+      kind = 'archive';
+    }
+
+    let platform: 'windows' | 'macos' | 'linux' | 'other' = 'other';
+    if (lower.endsWith('.exe') || lower.endsWith('.msi') || /win(?:dows|32|64)/i.test(lower)) {
+      platform = 'windows';
+    } else if (lower.endsWith('.dmg') || lower.endsWith('.pkg') || /mac|darwin|apple/i.test(lower)) {
+      platform = 'macos';
+    } else if (
+      lower.endsWith('.appimage') ||
+      lower.endsWith('.deb') ||
+      lower.endsWith('.rpm') ||
+      /linux/i.test(lower)
+    ) {
+      platform = 'linux';
+    }
+
+    let arch: 'arm64' | 'x64' | 'universal' | null = null;
+    if (/universal/.test(lower)) arch = 'universal';
+    else if (/aarch64|arm64/.test(lower)) arch = 'arm64';
+    else if (/x86_64|x64|amd64/.test(lower)) arch = 'x64';
+
+    return { platform, arch, kind };
+  };
+
+  const pickRecommendedAsset = (
+    assets: Array<{ name: string; browser_download_url: string; size?: number }>
+  ) => {
+    const pick = (predicates: Array<(name: string) => boolean>) => {
+      for (const pred of predicates) {
+        const hit = assets.find((a) => pred(a.name));
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    if (process.platform === 'win32') {
+      return pick([
+        (n) => n.toLowerCase().endsWith('-setup.exe'),
+        (n) => n.toLowerCase().endsWith('.exe'),
+        (n) => n.toLowerCase().endsWith('.msi'),
+      ]);
+    }
+    if (process.platform === 'darwin') {
+      const isArm = process.arch === 'arm64';
+      return pick([
+        (n) => (isArm ? /aarch64|arm64/i.test(n) : /x86_64|x64|amd64/i.test(n)) && n.toLowerCase().endsWith('.dmg'),
+        (n) => n.toLowerCase().endsWith('.dmg'),
+        (n) => n.toLowerCase().endsWith('.pkg'),
+      ]);
+    }
+    return pick([
+      (n) => n.toLowerCase().endsWith('.appimage'),
+      (n) => n.toLowerCase().endsWith('.deb'),
+      (n) => n.toLowerCase().endsWith('.rpm'),
+    ]);
+  };
+
+  const fetchLatestRelease = async (signal?: AbortSignal) => {
+    const relRes = await fetch(GITHUB_RELEASES_API_URL, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ServerHub-Updater' },
+      signal: signal || AbortSignal.timeout(15000),
+    });
+    if (relRes.status === 404) {
+      return { notFound: true as const, status: 404 };
+    }
+    if (!relRes.ok) {
+      throw new Error(`GitHub Releases returned HTTP ${relRes.status}`);
+    }
+    const release = (await relRes.json()) as GithubReleasePayload;
+    const assets = Array.isArray(release.assets)
+      ? release.assets.filter((a) => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string')
+      : [];
+    const version = String(release.tag_name || '').replace(/^v/i, '').trim() || 'latest';
+    const releaseUrl =
+      typeof release.html_url === 'string' && release.html_url.startsWith('https://github.com/')
+        ? release.html_url
+        : GITHUB_RELEASES_FALLBACK_URL;
+    return {
+      notFound: false as const,
+      version,
+      releaseUrl,
+      publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+      notes: typeof release.body === 'string' ? release.body : '',
+      assets,
+    };
+  };
+
+  const computeFileSha256 = (filePath: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      const stream = fs.createReadStream(filePath);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('error', reject);
+      stream.on('end', () => resolve(hash.digest('hex')));
+    });
+
+  const verifyAssetChecksum = async (
+    assets: Array<{ name: string; browser_download_url: string }>,
+    assetName: string,
+    actualSha256: string,
+    signal?: AbortSignal
+  ): Promise<{ verified: boolean; mismatch: boolean; expectedHash: string | null }> => {
+    const sumsAsset = assets.find((a) => a.name === 'SHA256SUMS.txt');
+    if (!sumsAsset || !isTrustedGithubUrl(sumsAsset.browser_download_url)) {
+      return { verified: false, mismatch: false, expectedHash: null };
+    }
+    try {
+      const sumsRes = await fetch(sumsAsset.browser_download_url, {
+        headers: { 'User-Agent': 'ServerHub-Updater' },
+        signal: signal || AbortSignal.timeout(15000),
       });
-      if (relRes.status === 404) {
-        return res.status(404).json({ error: 'No public GitHub releases have been published yet.' });
+      if (!sumsRes.ok) return { verified: false, mismatch: false, expectedHash: null };
+      const sumsText = await sumsRes.text();
+      const line = sumsText
+        .split(/\r?\n/)
+        .find((l) => l.trim().endsWith(` ${assetName}`) || l.trim().endsWith(`*${assetName}`));
+      if (!line) return { verified: false, mismatch: false, expectedHash: null };
+      const expectedHash = line.trim().split(/\s+/)[0]?.toLowerCase() || null;
+      if (!expectedHash) return { verified: false, mismatch: false, expectedHash: null };
+      if (expectedHash !== actualSha256.toLowerCase()) {
+        return { verified: false, mismatch: true, expectedHash };
       }
-      if (!relRes.ok) {
-        return res.status(502).json({ error: `GitHub Releases returned HTTP ${relRes.status}` });
-      }
-      const release = (await relRes.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
-      };
-      const assets = Array.isArray(release.assets) ? release.assets : [];
-      const version = String(release.tag_name || '').replace(/^v/i, '').trim() || 'latest';
-      const releaseUrl =
-        typeof release.html_url === 'string' && release.html_url.startsWith('https://github.com/')
-          ? release.html_url
-          : 'https://github.com/notrealsuryansh/Server-Hub/releases/latest';
+      return { verified: true, mismatch: false, expectedHash };
+    } catch {
+      return { verified: false, mismatch: false, expectedHash: null };
+    }
+  };
 
-      const pickAsset = (predicates: Array<(name: string) => boolean>) => {
-        for (const pred of predicates) {
-          const hit = assets.find((a) => pred(a.name));
-          if (hit) return hit;
+  const executeInstallerDownload = async (options: {
+    currentVersion: string;
+    requestedAssetName?: string;
+    forceRedownload?: boolean;
+    signal?: AbortSignal;
+    onEvent?: (event: Record<string, unknown>) => void;
+  }) => {
+    const emit = options.onEvent || (() => {});
+    emit({
+      type: 'progress',
+      phase: 'resolving',
+      downloaded: 0,
+      total: null,
+      percent: null,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      message: 'Fetching latest GitHub Release metadata…',
+    });
+
+    const release = await fetchLatestRelease(options.signal);
+    if (release.notFound) {
+      const err = new Error('No public GitHub releases have been published yet.');
+      (err as Error & { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+
+    const { updatesDir } = getStoragePaths();
+    fs.mkdirSync(updatesDir, { recursive: true });
+
+    let asset = options.requestedAssetName
+      ? release.assets.find((a) => a.name === options.requestedAssetName) || null
+      : pickRecommendedAsset(release.assets);
+
+    if (!asset && !options.requestedAssetName) {
+      // Fallback to first installer asset if platform didn't match (e.g., running in Linux container)
+      asset =
+        release.assets.find((a) => classifyReleaseAsset(a.name).kind === 'installer') || null;
+    }
+
+    if (!asset) {
+      const err = new Error(
+        options.requestedAssetName
+          ? `Asset "${options.requestedAssetName}" not found in release v${release.version}.`
+          : `No matching installer asset found for ${process.platform} (${process.arch}) in release v${release.version}.`
+      );
+      (err as Error & { statusCode?: number; releaseUrl?: string }).statusCode = 404;
+      (err as Error & { releaseUrl?: string }).releaseUrl = release.releaseUrl;
+      throw err;
+    }
+
+    if (!isTrustedGithubUrl(asset.browser_download_url)) {
+      const err = new Error('Refusing to download installer from untrusted host.');
+      (err as Error & { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+
+    const safeName = sanitizeAssetFileName(asset.name);
+    const targetPath = path.join(updatesDir, safeName);
+    const partPath = `${targetPath}.part`;
+
+    // Check if the exact asset is already downloaded and complete in ~/.serverhub/updates/
+    if (!options.forceRedownload && fs.existsSync(targetPath)) {
+      const stat = fs.statSync(targetPath);
+      const expectedSize = typeof asset.size === 'number' && asset.size > 0 ? asset.size : null;
+      if (stat.isFile() && stat.size > 0 && (expectedSize === null || stat.size === expectedSize)) {
+        emit({
+          type: 'progress',
+          phase: 'verifying',
+          fileName: safeName,
+          downloaded: stat.size,
+          total: expectedSize ?? stat.size,
+          percent: 100,
+          speedBytesPerSec: 0,
+          etaSeconds: 0,
+          message: 'Verified existing installer in ~/.serverhub/updates/',
+        });
+        const sha256 = await computeFileSha256(targetPath);
+        const checksum = await verifyAssetChecksum(release.assets, asset.name, sha256, options.signal);
+        if (!checksum.mismatch) {
+          const backup = store.createBackup({
+            reason: 'pre-update',
+            currentVersion: options.currentVersion,
+            targetVersion: release.version,
+          });
+          if (process.platform !== 'win32' && safeName.toLowerCase().endsWith('.appimage')) {
+            try {
+              fs.chmodSync(targetPath, 0o755);
+            } catch {
+              // Ignore chmod errors
+            }
+          }
+          return {
+            ok: true,
+            version: release.version,
+            fileName: safeName,
+            filePath: targetPath,
+            sizeBytes: stat.size,
+            sha256,
+            sha256Verified: checksum.verified,
+            downloadUrl: asset.browser_download_url,
+            releaseUrl: release.releaseUrl,
+            alreadyCached: true,
+            backup,
+          };
         }
-        return null;
-      };
+        // Cached file failed checksum mismatch -> fall through to re-download
+      }
+    }
 
-      let asset: { name: string; browser_download_url: string; size?: number } | null = null;
-      if (process.platform === 'win32') {
-        asset = pickAsset([
-          (n) => n.toLowerCase().endsWith('-setup.exe'),
-          (n) => n.toLowerCase().endsWith('.exe'),
-          (n) => n.toLowerCase().endsWith('.msi'),
-        ]);
-      } else if (process.platform === 'darwin') {
-        const isArm = process.arch === 'arm64';
-        asset = pickAsset([
-          (n) => (isArm ? /aarch64|arm64/i.test(n) : /x86_64|x64|amd64/i.test(n)) && n.endsWith('.dmg'),
-          (n) => n.endsWith('.dmg'),
-        ]);
-      } else {
-        asset = pickAsset([
-          (n) => n.endsWith('.AppImage'),
-          (n) => n.endsWith('.deb'),
-          (n) => n.endsWith('.rpm'),
-        ]);
+    // Always snapshot config & SQLite database into ~/.serverhub/backups before downloading update
+    emit({
+      type: 'progress',
+      phase: 'backup',
+      fileName: safeName,
+      downloaded: 0,
+      total: asset.size || null,
+      percent: 0,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      message: 'Backing up config and SQLite database to ~/.serverhub/backups…',
+    });
+    const backup = store.createBackup({
+      reason: 'pre-update',
+      currentVersion: options.currentVersion,
+      targetVersion: release.version,
+    });
+    emit({ type: 'backup', backup });
+
+    // Clean any stale partial file
+    try {
+      if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    } catch {
+      // Ignore cleanup errors
+    }
+
+    const dlRes = await fetch(asset.browser_download_url, {
+      headers: { 'User-Agent': 'ServerHub-Updater' },
+      redirect: 'follow',
+      signal: options.signal,
+    });
+    if (!dlRes.ok) {
+      const err = new Error(`Installer download failed (HTTP ${dlRes.status}).`);
+      (err as Error & { statusCode?: number }).statusCode = 502;
+      throw err;
+    }
+    if (!isTrustedGithubUrl(dlRes.url)) {
+      const err = new Error('Installer redirect pointed to an untrusted host.');
+      (err as Error & { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    if (!dlRes.body) {
+      throw new Error('Release download returned an empty response body.');
+    }
+
+    const headerLen = Number.parseInt(dlRes.headers.get('content-length') || '', 10);
+    const totalBytes =
+      Number.isFinite(headerLen) && headerLen > 0
+        ? headerLen
+        : typeof asset.size === 'number' && asset.size > 0
+        ? asset.size
+        : null;
+
+    const hash = crypto.createHash('sha256');
+    const writeStream = fs.createWriteStream(partPath);
+    const reader = dlRes.body.getReader();
+
+    let downloaded = 0;
+    const startedAt = Date.now();
+    let lastEmitAt = 0;
+
+    try {
+      emit({
+        type: 'progress',
+        phase: 'downloading',
+        fileName: safeName,
+        downloaded: 0,
+        total: totalBytes,
+        percent: totalBytes ? 0 : null,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        message: `Downloading ${safeName}…`,
+      });
+
+      while (true) {
+        if (options.signal?.aborted) {
+          throw new Error('Download cancelled.');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        hash.update(chunk);
+        downloaded += chunk.length;
+
+        if (!writeStream.write(chunk)) {
+          await new Promise<void>((resolve, reject) => {
+            const onDrain = () => {
+              writeStream.off('error', onErr);
+              resolve();
+            };
+            const onErr = (err: Error) => {
+              writeStream.off('drain', onDrain);
+              reject(err);
+            };
+            writeStream.once('drain', onDrain);
+            writeStream.once('error', onErr);
+          });
+        }
+
+        const now = Date.now();
+        if (now - lastEmitAt >= 120 || (totalBytes && downloaded >= totalBytes)) {
+          lastEmitAt = now;
+          const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+          const speedBytesPerSec = Math.round(downloaded / elapsedSec);
+          const percent = totalBytes ? Math.min(100, Math.round((downloaded / totalBytes) * 100)) : null;
+          const etaSeconds =
+            totalBytes && speedBytesPerSec > 0
+              ? Math.max(0, Math.round((totalBytes - downloaded) / speedBytesPerSec))
+              : null;
+          emit({
+            type: 'progress',
+            phase: 'downloading',
+            fileName: safeName,
+            downloaded,
+            total: totalBytes,
+            percent,
+            speedBytesPerSec,
+            etaSeconds,
+          });
+        }
       }
 
-      if (!asset) {
-        return res.status(404).json({
-          error: `No matching installer asset found for ${process.platform} (${process.arch}) in release v${version}.`,
-          releaseUrl,
+      await new Promise<void>((resolve, reject) => {
+        writeStream.on('error', reject);
+        writeStream.end(() => resolve());
+      });
+    } catch (err) {
+      writeStream.destroy();
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancel error
+      }
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      throw err;
+    }
+
+    const sha256 = hash.digest('hex');
+    emit({
+      type: 'progress',
+      phase: 'verifying',
+      fileName: safeName,
+      downloaded,
+      total: totalBytes ?? downloaded,
+      percent: 100,
+      speedBytesPerSec: 0,
+      etaSeconds: 0,
+      message: 'Verifying SHA-256 checksum…',
+    });
+
+    const checksum = await verifyAssetChecksum(release.assets, asset.name, sha256, options.signal);
+    if (checksum.mismatch) {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      const err = new Error('Downloaded installer SHA-256 checksum mismatch — aborted for safety.');
+      (err as Error & { statusCode?: number }).statusCode = 502;
+      throw err;
+    }
+
+    if (fs.existsSync(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+    fs.renameSync(partPath, targetPath);
+
+    if (process.platform !== 'win32' && safeName.toLowerCase().endsWith('.appimage')) {
+      try {
+        fs.chmodSync(targetPath, 0o755);
+      } catch {
+        // Ignore chmod errors
+      }
+    }
+
+    return {
+      ok: true,
+      version: release.version,
+      fileName: safeName,
+      filePath: targetPath,
+      sizeBytes: downloaded,
+      sha256,
+      sha256Verified: checksum.verified,
+      downloadUrl: asset.browser_download_url,
+      releaseUrl: release.releaseUrl,
+      alreadyCached: false,
+      backup,
+    };
+  };
+
+  app.get('/api/updates/assets', async (_req, res) => {
+    const { updatesDir } = getStoragePaths();
+    try {
+      const release = await fetchLatestRelease();
+      if (release.notFound) {
+        return res.json({
+          ok: true,
+          version: null,
+          releaseUrl: GITHUB_RELEASES_FALLBACK_URL,
+          publishedAt: null,
+          notes: '',
+          hostPlatform: process.platform,
+          hostArch: process.arch,
+          updatesDir,
+          recommendedAssetName: null,
+          hasChecksumFile: false,
+          assets: [],
         });
       }
 
-      const parsedUrl = new URL(asset.browser_download_url);
-      if (
-        parsedUrl.protocol !== 'https:' ||
-        (parsedUrl.hostname !== 'github.com' && parsedUrl.hostname !== 'objects.githubusercontent.com')
-      ) {
-        return res.status(400).json({ error: 'Refusing to download installer from untrusted host.' });
-      }
+      const recommended = pickRecommendedAsset(release.assets);
+      const hasChecksumFile = release.assets.some((a) => a.name === 'SHA256SUMS.txt');
 
-      // Always snapshot config & SQLite database into ~/.serverhub/backups before downloading update
-      const backup = store.createBackup({
-        reason: 'pre-update',
-        currentVersion,
-        targetVersion: version,
-      });
-
-      const { updatesDir } = getStoragePaths();
-      fs.mkdirSync(updatesDir, { recursive: true });
-      const safeName = path.basename(asset.name).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const targetPath = path.join(updatesDir, safeName);
-
-      const dlRes = await fetch(parsedUrl.toString(), {
-        headers: { 'User-Agent': 'ServerHub-Updater' },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(120000),
-      });
-      if (!dlRes.ok) {
-        return res.status(502).json({ error: `Installer download failed (HTTP ${dlRes.status}).` });
-      }
-      const finalHost = new URL(dlRes.url).hostname;
-      if (finalHost !== 'github.com' && finalHost !== 'objects.githubusercontent.com') {
-        return res.status(400).json({ error: 'Installer redirect pointed to an untrusted host.' });
-      }
-
-      const buffer = Buffer.from(await dlRes.arrayBuffer());
-      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-
-      // Optional SHA256SUMS.txt verification when present on the GitHub Release
-      let sha256Verified = false;
-      const sumsAsset = assets.find((a) => a.name === 'SHA256SUMS.txt');
-      if (sumsAsset) {
-        try {
-          const sumsUrl = new URL(sumsAsset.browser_download_url);
-          if (
-            sumsUrl.protocol === 'https:' &&
-            (sumsUrl.hostname === 'github.com' || sumsUrl.hostname === 'objects.githubusercontent.com')
-          ) {
-            const sumsRes = await fetch(sumsUrl.toString(), { signal: AbortSignal.timeout(15000) });
-            if (sumsRes.ok) {
-              const sumsText = await sumsRes.text();
-              const line = sumsText
-                .split(/\r?\n/)
-                .find((l) => l.trim().endsWith(` ${asset!.name}`) || l.trim().endsWith(`*${asset!.name}`));
-              if (line) {
-                const expectedHash = line.trim().split(/\s+/)[0]?.toLowerCase();
-                if (expectedHash && expectedHash !== sha256.toLowerCase()) {
-                  return res.status(502).json({
-                    error: 'Downloaded installer SHA-256 checksum mismatch — aborted for safety.',
-                  });
-                }
-                sha256Verified = expectedHash === sha256.toLowerCase();
+      const assets = release.assets
+        .filter((a) => classifyReleaseAsset(a.name).kind !== 'checksum')
+        .map((a) => {
+          const meta = classifyReleaseAsset(a.name);
+          const safeName = sanitizeAssetFileName(a.name);
+          const localPath = path.join(updatesDir, safeName);
+          let downloaded = false;
+          let localSizeBytes: number | null = null;
+          if (fs.existsSync(localPath)) {
+            try {
+              const st = fs.statSync(localPath);
+              if (st.isFile() && st.size > 0) {
+                localSizeBytes = st.size;
+                downloaded = !a.size || st.size === a.size;
               }
+            } catch {
+              // ignore stat failure
             }
           }
-        } catch {
-          // Non-fatal if checksum file couldn't be fetched
-        }
-      }
+          return {
+            name: a.name,
+            sizeBytes: typeof a.size === 'number' ? a.size : 0,
+            downloadUrl: a.browser_download_url,
+            platform: meta.platform,
+            arch: meta.arch,
+            kind: meta.kind,
+            recommended: Boolean(recommended && recommended.name === a.name),
+            downloaded,
+            localPath: downloaded ? localPath : null,
+            localSizeBytes,
+          };
+        })
+        .sort((a, b) => Number(b.recommended) - Number(a.recommended) || a.name.localeCompare(b.name));
 
-      fs.writeFileSync(targetPath, buffer);
       return res.json({
         ok: true,
-        version,
-        fileName: safeName,
-        filePath: targetPath,
-        sizeBytes: buffer.length,
-        sha256,
-        sha256Verified,
-        downloadUrl: asset.browser_download_url,
-        releaseUrl,
-        backup,
+        version: release.version,
+        releaseUrl: release.releaseUrl,
+        publishedAt: release.publishedAt,
+        notes: release.notes,
+        hostPlatform: process.platform,
+        hostArch: process.arch,
+        updatesDir,
+        recommendedAssetName: recommended?.name || null,
+        hasChecksumFile,
+        assets,
       });
     } catch (err) {
-      return res.status(500).json({
+      return res.status(502).json({
+        ok: false,
+        version: null,
+        releaseUrl: GITHUB_RELEASES_FALLBACK_URL,
+        publishedAt: null,
+        notes: '',
+        hostPlatform: process.platform,
+        hostArch: process.arch,
+        updatesDir,
+        recommendedAssetName: null,
+        hasChecksumFile: false,
+        assets: [],
+        error: err instanceof Error ? err.message : 'Unable to load GitHub release assets',
+      });
+    }
+  });
+
+  app.post('/api/updates/download/stream', async (req, res) => {
+    const body = (req.body || {}) as {
+      currentVersion?: string;
+      assetName?: string;
+      forceRedownload?: boolean;
+    };
+    const currentVersion = String(body.currentVersion || '1.0.0').trim() || '1.0.0';
+    const requestedAssetName =
+      typeof body.assetName === 'string' && body.assetName.trim() ? body.assetName.trim() : undefined;
+    const forceRedownload = Boolean(body.forceRedownload);
+
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClose);
+
+    const writeEvent = (event: Record<string, unknown>) => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    };
+
+    try {
+      const result = await executeInstallerDownload({
+        currentVersion,
+        requestedAssetName,
+        forceRedownload,
+        signal: controller.signal,
+        onEvent: writeEvent,
+      });
+      writeEvent({ type: 'ready', result });
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        writeEvent({
+          type: 'error',
+          error: err instanceof Error ? err.message : 'Failed to download installer',
+        });
+      }
+    } finally {
+      res.off('close', onClose);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  app.post('/api/updates/download', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        currentVersion?: string;
+        assetName?: string;
+        forceRedownload?: boolean;
+      };
+      const currentVersion = String(body.currentVersion || '1.0.0').trim() || '1.0.0';
+      const requestedAssetName =
+        typeof body.assetName === 'string' && body.assetName.trim() ? body.assetName.trim() : undefined;
+      const result = await executeInstallerDownload({
+        currentVersion,
+        requestedAssetName,
+        forceRedownload: Boolean(body.forceRedownload),
+        signal: AbortSignal.timeout(180000),
+      });
+      return res.json(result);
+    } catch (err) {
+      const statusCode =
+        err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+          ? (err as Error & { statusCode?: number }).statusCode!
+          : 500;
+      const releaseUrl = err instanceof Error ? (err as Error & { releaseUrl?: string }).releaseUrl : undefined;
+      return res.status(statusCode).json({
         error: err instanceof Error ? err.message : 'Failed to download installer',
+        ...(releaseUrl ? { releaseUrl } : {}),
+      });
+    }
+  });
+
+  app.get('/api/updates/file/:fileName', (req, res) => {
+    try {
+      const { updatesDir } = getStoragePaths();
+      if (!fs.existsSync(updatesDir)) {
+        return res.status(404).json({ error: 'Updates directory does not exist yet.' });
+      }
+      const requested = path.basename(String(req.params.fileName || ''));
+      if (!requested || requested !== req.params.fileName || requested.endsWith('.part')) {
+        return res.status(400).json({ error: 'Invalid installer file name.' });
+      }
+      const realUpdates = fs.realpathSync(updatesDir);
+      const candidate = path.join(realUpdates, requested);
+      if (!fs.existsSync(candidate)) {
+        return res.status(404).json({ error: 'Installer file not found.' });
+      }
+      const realFile = fs.realpathSync(candidate);
+      if (!realFile.startsWith(realUpdates + path.sep) || !fs.statSync(realFile).isFile()) {
+        return res.status(403).json({ error: 'Access denied.' });
+      }
+      res.setHeader('Content-Disposition', `attachment; filename="${requested.replace(/"/g, '')}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(realFile);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to serve installer file.',
       });
     }
   });

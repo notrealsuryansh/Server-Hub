@@ -198,7 +198,7 @@ export function SplitWorkbench() {
 
   return (
     <div
-      className="fixed inset-0 z-40 bg-black/55 flex items-center justify-center p-3 md:p-5 apple-backdrop-fade"
+      className="fixed inset-0 z-40 bg-slate-900/35 dark:bg-black/55 flex items-center justify-center p-3 md:p-5 apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setWorkbenchOpen(false);
       }}

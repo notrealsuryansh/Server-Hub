@@ -1,26 +1,83 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   Bookmark,
   Braces,
+  CaseSensitive,
   CheckCircle2,
   Copy,
   Download,
   Pause,
   Play,
+  RefreshCw,
   Regex,
+  RotateCcw,
   ScrollText,
   Stethoscope,
   Trash2,
   WrapText,
 } from 'lucide-react';
-import type { LogEntry, LogLevel } from '../shared/types';
+import type {
+  LocalAiLogSourceStatus,
+  LocalAiLogsResponse,
+  LogEntry,
+  LogLevel,
+} from '../shared/types';
 import { api } from '../lib/api';
+import { apiUrl } from '../lib/apiBase';
 import { downloadTextFile, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { Dialog } from '../components/ui/DialogAndMenu';
 import { Button, EmptyState, SearchField, Select, Switch } from '../components/ui/Primitives';
 import { RuntimeIcon } from '../components/ui/RuntimeIcon';
 import { useToast } from '../components/ui/Toast';
+
+type LogSourceMode = 'all' | 'servers' | 'ollama' | 'llama-cpp';
+type TimeRangeMode = 'all' | '5m' | '15m' | '1h' | '24h';
+
+interface SavedBookmarkItem {
+  key: string;
+  timestamp: string;
+  serverName: string;
+  runtime: LogEntry['runtime'];
+  level: LogLevel;
+  message: string;
+}
+
+const BOOKMARKS_STORAGE_KEY = 'serverhub.logBookmarks.v1';
+
+function stripAnsi(raw: string): string {
+  return raw.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+function getBookmarkKey(entry: LogEntry): string {
+  const clean = stripAnsi(entry.message).trim().slice(0, 140);
+  return `${entry.serverId}|${entry.timestamp}|${clean}`;
+}
+
+function loadSavedBookmarks(): Record<string, SavedBookmarkItem> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BOOKMARKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, SavedBookmarkItem>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function getTimeRangeCutoffMs(range: TimeRangeMode): number | null {
+  const now = Date.now();
+  if (range === '5m') return now - 5 * 60 * 1000;
+  if (range === '15m') return now - 15 * 60 * 1000;
+  if (range === '1h') return now - 60 * 60 * 1000;
+  if (range === '24h') return now - 24 * 60 * 60 * 1000;
+  return null;
+}
 
 const LEVELS: LogLevel[] = ['INFO', 'WARN', 'ERROR', 'DEBUG'];
 const ROW_HEIGHT = 28;
@@ -31,22 +88,22 @@ interface AnsiSegment {
 }
 
 const ANSI_COLOR_CLASSES: Record<string, string> = {
-  '30': 'text-zinc-500',
-  '31': 'text-red-400',
-  '32': 'text-emerald-400',
-  '33': 'text-amber-400',
-  '34': 'text-sky-400',
-  '35': 'text-purple-400',
-  '36': 'text-teal-400',
-  '37': 'text-zinc-200',
-  '90': 'text-zinc-400',
-  '91': 'text-red-300',
-  '92': 'text-emerald-300',
-  '93': 'text-amber-300',
-  '94': 'text-sky-300',
-  '95': 'text-purple-300',
-  '96': 'text-teal-300',
-  '97': 'text-white',
+  '30': 'text-slate-600 dark:text-zinc-500',
+  '31': 'text-red-700 dark:text-red-400',
+  '32': 'text-emerald-700 dark:text-emerald-400',
+  '33': 'text-amber-700 dark:text-amber-400',
+  '34': 'text-sky-700 dark:text-sky-400',
+  '35': 'text-purple-700 dark:text-purple-400',
+  '36': 'text-teal-700 dark:text-teal-400',
+  '37': 'text-slate-800 dark:text-zinc-200',
+  '90': 'text-slate-500 dark:text-zinc-400',
+  '91': 'text-red-600 dark:text-red-300',
+  '92': 'text-emerald-600 dark:text-emerald-300',
+  '93': 'text-amber-600 dark:text-amber-300',
+  '94': 'text-sky-600 dark:text-sky-300',
+  '95': 'text-purple-600 dark:text-purple-300',
+  '96': 'text-teal-600 dark:text-teal-300',
+  '97': 'text-slate-950 dark:text-white',
 };
 
 function parseAnsiSegments(raw: string, enableColors: boolean): AnsiSegment[] {
@@ -114,11 +171,19 @@ function extractJsonPayload(message: string): unknown | null {
   }
 }
 
-function renderHighlightedText(text: string, query: string, regexMode: boolean): React.ReactNode {
+function renderHighlightedText(
+  text: string,
+  query: string,
+  regexMode: boolean,
+  caseSensitive: boolean
+): React.ReactNode {
   const q = query.trim();
   if (!q) return text;
   try {
-    const pattern = regexMode ? new RegExp(`(${q})`, 'gi') : new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    const flags = caseSensitive ? 'g' : 'gi';
+    const pattern = regexMode
+      ? new RegExp(`(${q})`, flags)
+      : new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, flags);
     const parts = text.split(pattern);
     if (parts.length <= 1) return text;
     return parts.map((part, idx) =>
@@ -148,25 +213,37 @@ function buildLevelsState(defaultLevel: LogLevel | 'ALL'): Record<LogLevel, bool
 }
 
 export function LogsPage() {
-  const { logs, servers, groups, settings, clearLogs } = useServerHub();
+  const { logs, servers, groups, settings, clearLogs, logsPreset, clearLogsPreset } = useServerHub();
   const { pushToast } = useToast();
 
+  const [logSource, setLogSource] = useState<LogSourceMode>('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [serverFilter, setServerFilter] = useState('all');
   const [httpFilter, setHttpFilter] = useState<'all' | '2xx' | '4xx' | '5xx'>('all');
+  const [timeRange, setTimeRange] = useState<TimeRangeMode>('all');
   const [enabledLevels, setEnabledLevels] = useState<Record<LogLevel, boolean>>(() =>
     buildLevelsState(settings.logs.defaultLevel || 'ALL')
   );
   const [search, setSearch] = useState('');
+  const [excludeQuery, setExcludeQuery] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
   const [regexMode, setRegexMode] = useState(false);
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(settings.logs.autoScroll);
   const [lineWrap, setLineWrap] = useState(settings.logs.lineWrap);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
-  const [bookmarks, setBookmarks] = useState<Set<string>>(() => new Set());
+  const [savedBookmarks, setSavedBookmarks] = useState<Record<string, SavedBookmarkItem>>(() =>
+    loadSavedBookmarks()
+  );
+  const [bookmarksDialogOpen, setBookmarksDialogOpen] = useState(false);
   const [snapshotLogs, setSnapshotLogs] = useState(logs);
+  const [localAiData, setLocalAiData] = useState<LocalAiLogsResponse | null>(null);
+  const [localAiLoading, setLocalAiLoading] = useState(false);
+  const [localAiError, setLocalAiError] = useState<string | null>(null);
+  const [sseConnected, setSseConnected] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
+  const [isAtBottom, setIsAtBottom] = useState(true);
 
   const [jsonInspectEntry, setJsonInspectEntry] = useState<{ entry: LogEntry; parsed: unknown } | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -179,15 +256,161 @@ export function LogsPage() {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(savedBookmarks));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedBookmarks]);
+
+  useEffect(() => {
     setAutoScroll(settings.logs.autoScroll);
     setLineWrap(settings.logs.lineWrap);
   }, [settings.logs.autoScroll, settings.logs.lineWrap]);
 
   useEffect(() => {
-    if (!paused) {
-      setSnapshotLogs(logs);
+    if (!logsPreset) return;
+    if (logsPreset.source) {
+      setLogSource(logsPreset.source);
+      if (logsPreset.source === 'ollama' || logsPreset.source === 'llama-cpp') {
+        setGroupFilter('all');
+        setServerFilter('all');
+      }
     }
-  }, [logs, paused]);
+    if (logsPreset.preset === 'oom') {
+      setEnabledLevels({ INFO: true, WARN: true, ERROR: true, DEBUG: true });
+      setRegexMode(true);
+      setSearch('out of memory|cuda error|oom|kv cache full|failed to allocate|low vram');
+      setBookmarkedOnly(false);
+      setTimeRange('all');
+      setHttpFilter('all');
+    } else if (logsPreset.preset === 'errors-warns') {
+      setEnabledLevels({ INFO: false, WARN: true, ERROR: true, DEBUG: false });
+      setRegexMode(false);
+      setSearch(logsPreset.search || '');
+      setBookmarkedOnly(false);
+    } else if (typeof logsPreset.search === 'string') {
+      setSearch(logsPreset.search);
+      setRegexMode(Boolean(logsPreset.regexMode));
+    }
+    clearLogsPreset();
+  }, [clearLogsPreset, logsPreset]);
+
+  const fetchLocalAiLogs = async (source: LogSourceMode, silent = false) => {
+    if (source === 'servers') return;
+    if (!silent) setLocalAiLoading(true);
+    try {
+      const provider = source === 'ollama' ? 'ollama' : source === 'llama-cpp' ? 'llama-cpp' : 'all';
+      const data = await api.getLocalAiLogs(provider, 350);
+      setLocalAiData(data);
+      setLocalAiError(null);
+    } catch (err) {
+      setLocalAiError(err instanceof Error ? err.message : 'Unable to fetch local AI logs');
+    } finally {
+      if (!silent) setLocalAiLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (logSource === 'servers') {
+      setSseConnected(false);
+      return;
+    }
+    if (paused) {
+      setSseConnected(false);
+      return;
+    }
+
+    const provider = logSource === 'ollama' ? 'ollama' : logSource === 'llama-cpp' ? 'llama-cpp' : 'all';
+    let fallbackTimer: number | null = null;
+    let sourceClosed = false;
+
+    const startPollingFallback = () => {
+      if (fallbackTimer !== null || sourceClosed) return;
+      void fetchLocalAiLogs(logSource, true);
+      fallbackTimer = window.setInterval(() => {
+        void fetchLocalAiLogs(logSource, true);
+      }, 5000);
+    };
+
+    if (typeof EventSource === 'undefined') {
+      void fetchLocalAiLogs(logSource, false);
+      startPollingFallback();
+      return () => {
+        sourceClosed = true;
+        if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+      };
+    }
+
+    const es = new EventSource(
+      apiUrl(`/api/logs/local-ai/stream?provider=${encodeURIComponent(provider)}&limit=350`)
+    );
+
+    const onLocalAi = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(ev.data)) as LocalAiLogsResponse;
+        setLocalAiData(parsed);
+        setLocalAiError(null);
+        setSseConnected(true);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+    const onStreamError = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(ev.data)) as { error?: string };
+        setLocalAiError(parsed.error || 'Local AI log stream error');
+      } catch {
+        setLocalAiError('Local AI log stream error');
+      }
+    };
+
+    es.addEventListener('local-ai-logs', onLocalAi as EventListener);
+    es.addEventListener('stream-error', onStreamError as EventListener);
+    es.onopen = () => {
+      setSseConnected(true);
+      setLocalAiError(null);
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+    es.onerror = () => {
+      setSseConnected(false);
+      startPollingFallback();
+    };
+
+    return () => {
+      sourceClosed = true;
+      es.close();
+      setSseConnected(false);
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+    };
+  }, [logSource, paused]);
+
+  const mergedLogs = useMemo(() => {
+    if (logSource === 'servers') return logs;
+    const aiLogs = localAiData?.logs || [];
+    if (logSource === 'ollama' || logSource === 'llama-cpp') {
+      return aiLogs;
+    }
+    const existingIds = new Set(logs.map((l) => l.id));
+    const externalOnly = aiLogs.filter((l) => !existingIds.has(l.id));
+    const combined = [...logs, ...externalOnly];
+    combined.sort((a, b) => {
+      const ta = new Date(a.timestamp).getTime();
+      const tb = new Date(b.timestamp).getTime();
+      if (ta !== tb) return ta - tb;
+      return a.seq - b.seq;
+    });
+    return combined.map((entry, idx) => ({ ...entry, seq: idx + 1 }));
+  }, [localAiData?.logs, logSource, logs]);
+
+  useEffect(() => {
+    if (!paused) {
+      setSnapshotLogs(mergedLogs);
+    }
+  }, [mergedLogs, paused]);
 
   const activeGroupServerIds = useMemo(() => {
     if (groupFilter === 'all') return null;
@@ -200,49 +423,117 @@ export function LogsPage() {
     return servers.filter((s) => activeGroupServerIds.has(s.id));
   }, [activeGroupServerIds, servers]);
 
+  const savedBookmarkList = useMemo(
+    () =>
+      Object.values(savedBookmarks).sort(
+        (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      ),
+    [savedBookmarks]
+  );
+
+  const bookmarkCount = savedBookmarkList.length;
+
   const { filtered, regexError } = useMemo(() => {
-    let re: RegExp | null = null;
+    const flags = caseSensitive ? '' : 'i';
+    let includeRe: RegExp | null = null;
+    let excludeRe: RegExp | null = null;
     let error = '';
+
     if (search.trim() && regexMode) {
       try {
-        re = new RegExp(search.trim(), 'i');
+        includeRe = new RegExp(search.trim(), flags);
       } catch (err) {
         error = err instanceof Error ? err.message : 'Invalid regex';
       }
     }
-    const q = search.trim().toLowerCase();
+    if (excludeQuery.trim() && regexMode) {
+      try {
+        excludeRe = new RegExp(excludeQuery.trim(), flags);
+      } catch (err) {
+        error = error || (err instanceof Error ? err.message : 'Invalid exclude regex');
+      }
+    }
+
+    const q = caseSensitive ? search.trim() : search.trim().toLowerCase();
+    const exQ = caseSensitive ? excludeQuery.trim() : excludeQuery.trim().toLowerCase();
+    const cutoffMs = getTimeRangeCutoffMs(timeRange);
 
     const list = snapshotLogs.filter((entry) => {
-      if (activeGroupServerIds && !activeGroupServerIds.has(entry.serverId)) return false;
-      if (serverFilter !== 'all' && entry.serverId !== serverFilter) return false;
+      if (logSource === 'servers' || logSource === 'all') {
+        if (activeGroupServerIds && !activeGroupServerIds.has(entry.serverId)) return false;
+        if (serverFilter !== 'all' && entry.serverId !== serverFilter) return false;
+      }
       if (!enabledLevels[entry.level]) return false;
-      if (bookmarkedOnly && !bookmarks.has(entry.id)) return false;
+      if (bookmarkedOnly && !savedBookmarks[getBookmarkKey(entry)]) return false;
 
-      const cleanMsg = entry.message.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+      if (cutoffMs !== null) {
+        const entryMs = new Date(entry.timestamp).getTime();
+        if (Number.isFinite(entryMs) && entryMs < cutoffMs) return false;
+      }
+
+      const cleanMsg = stripAnsi(entry.message);
       if (httpFilter === '2xx' && !/\b2\d\d\b/.test(cleanMsg)) return false;
       if (httpFilter === '4xx' && !/\b4\d\d\b/.test(cleanMsg)) return false;
       if (httpFilter === '5xx' && !/\b5\d\d\b/.test(cleanMsg)) return false;
 
+      if (exQ) {
+        if (excludeRe) {
+          if (excludeRe.test(cleanMsg) || excludeRe.test(entry.serverName)) return false;
+        } else {
+          const hayMsg = caseSensitive ? cleanMsg : cleanMsg.toLowerCase();
+          const haySrv = caseSensitive ? entry.serverName : entry.serverName.toLowerCase();
+          if (hayMsg.includes(exQ) || haySrv.includes(exQ)) return false;
+        }
+      }
+
       if (!q) return true;
-      if (re) return re.test(cleanMsg) || re.test(entry.serverName);
-      return (
-        cleanMsg.toLowerCase().includes(q) ||
-        entry.serverName.toLowerCase().includes(q)
-      );
+      if (includeRe) return includeRe.test(cleanMsg) || includeRe.test(entry.serverName);
+      const hayMsg = caseSensitive ? cleanMsg : cleanMsg.toLowerCase();
+      const haySrv = caseSensitive ? entry.serverName : entry.serverName.toLowerCase();
+      return hayMsg.includes(q) || haySrv.includes(q);
     });
 
     return { filtered: list, regexError: error };
   }, [
     activeGroupServerIds,
     bookmarkedOnly,
-    bookmarks,
+    caseSensitive,
     enabledLevels,
+    excludeQuery,
     httpFilter,
+    logSource,
     regexMode,
+    savedBookmarks,
     search,
     serverFilter,
     snapshotLogs,
+    timeRange,
   ]);
+
+  const hasActiveFilters =
+    groupFilter !== 'all' ||
+    serverFilter !== 'all' ||
+    httpFilter !== 'all' ||
+    timeRange !== 'all' ||
+    Boolean(search.trim()) ||
+    Boolean(excludeQuery.trim()) ||
+    caseSensitive ||
+    regexMode ||
+    bookmarkedOnly ||
+    !LEVELS.every((l) => enabledLevels[l]);
+
+  const resetFilters = () => {
+    setGroupFilter('all');
+    setServerFilter('all');
+    setHttpFilter('all');
+    setTimeRange('all');
+    setEnabledLevels({ INFO: true, WARN: true, ERROR: true, DEBUG: true });
+    setSearch('');
+    setExcludeQuery('');
+    setCaseSensitive(false);
+    setRegexMode(false);
+    setBookmarkedOnly(false);
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -257,6 +548,7 @@ export function LogsPage() {
   useEffect(() => {
     if (autoScroll && !paused && containerRef.current) {
       containerRef.current.scrollTop = containerRef.current.scrollHeight;
+      setIsAtBottom(true);
     }
   }, [autoScroll, filtered.length, paused, lineWrap]);
 
@@ -267,13 +559,30 @@ export function LogsPage() {
     ? filtered.slice(-600)
     : filtered.slice(startIndex, startIndex + visibleCount);
 
-  const toggleBookmark = (id: string) => {
-    setBookmarks((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+  const toggleBookmark = (entry: LogEntry) => {
+    const key = getBookmarkKey(entry);
+    setSavedBookmarks((prev) => {
+      const next = { ...prev };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = {
+          key,
+          timestamp: entry.timestamp,
+          serverName: entry.serverName,
+          runtime: entry.runtime,
+          level: entry.level,
+          message: stripAnsi(entry.message),
+        };
+      }
       return next;
     });
+  };
+
+  const jumpToLatest = () => {
+    if (!containerRef.current) return;
+    containerRef.current.scrollTop = containerRef.current.scrollHeight;
+    setIsAtBottom(true);
   };
 
   const handleExport = (format: 'txt' | 'json' | 'csv') => {
@@ -314,10 +623,16 @@ export function LogsPage() {
     const mode = modeOverride || aiMode;
     setAiLoading(true);
     try {
+      const targetServerId =
+        logSource === 'ollama'
+          ? 'external-ollama'
+          : logSource === 'llama-cpp'
+          ? 'external-llama-cpp'
+          : serverFilter;
       const [statusRes, analysisRes] = await Promise.all([
         api.getOllamaStatus(),
         api.analyzeLogsWithAi({
-          serverId: serverFilter,
+          serverId: targetServerId,
           mode,
           model: aiSelectedModel || settings.integrations.ollamaModel,
         }),
@@ -348,7 +663,7 @@ export function LogsPage() {
         : entry.level === 'DEBUG'
         ? 'text-muted bg-elevated'
         : 'text-accent bg-accent/10';
-    const isBookmarked = bookmarks.has(entry.id);
+    const isBookmarked = Boolean(savedBookmarks[getBookmarkKey(entry)]);
     const jsonPayload = extractJsonPayload(entry.message);
     const segments = parseAnsiSegments(entry.message, settings.logs.ansiColors);
 
@@ -360,13 +675,13 @@ export function LogsPage() {
       >
         <button
           type="button"
-          onClick={() => toggleBookmark(entry.id)}
+          onClick={() => toggleBookmark(entry)}
           aria-label={isBookmarked ? `Remove bookmark on line ${entry.seq}` : `Bookmark line ${entry.seq}`}
           className={`apple-btn apple-btn-ghost shrink-0 p-1 rounded-md cursor-pointer ${
-            isBookmarked ? 'text-amber-400' : 'text-muted/50 hover:text-secondary'
+            isBookmarked ? 'text-amber-600 dark:text-amber-400' : 'text-muted/50 hover:text-secondary'
           }`}
         >
-          <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-amber-400' : ''}`} />
+          <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} />
         </button>
 
         <span className="text-[11px] text-muted tabular-nums w-9 shrink-0 text-right">
@@ -404,7 +719,7 @@ export function LogsPage() {
         >
           {segments.map((seg, i) => (
             <span key={i} className={seg.className}>
-              {renderHighlightedText(seg.text, search, regexMode)}
+              {renderHighlightedText(seg.text, search, regexMode, caseSensitive)}
             </span>
           ))}
         </span>
@@ -431,11 +746,66 @@ export function LogsPage() {
         <div>
           <h1 className="page-title">Logs</h1>
           <p className="text-[14px] text-secondary mt-1">
-            Real-time log stream with ANSI colors, bookmarks, JSON inspection, and AI crash diagnostics.
+            Real-time streams from managed servers, local Ollama, and llama.cpp with ANSI colors and AI crash diagnostics.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="apple-segment-group" role="tablist" aria-label="Log source">
+            {(
+              [
+                ['all', 'All'],
+                ['servers', 'Servers'],
+                ['ollama', 'Ollama'],
+                ['llama-cpp', 'llama.cpp'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={logSource === id}
+                data-active={logSource === id}
+                onClick={() => {
+                  setLogSource(id);
+                  if (id === 'ollama' || id === 'llama-cpp') {
+                    setGroupFilter('all');
+                    setServerFilter('all');
+                  }
+                }}
+                className={`apple-segment-item px-2.5 py-1 text-[12px] font-medium cursor-pointer inline-flex items-center gap-1.5 ${
+                  logSource === id ? 'text-primary' : 'text-secondary hover:text-primary'
+                }`}
+              >
+                {id === 'ollama' && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      localAiData?.sources.ollama.reachable ? 'bg-success' : 'bg-muted/50'
+                    }`}
+                  />
+                )}
+                {id === 'llama-cpp' && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      localAiData?.sources.llamaCpp.reachable ? 'bg-success' : 'bg-muted/50'
+                    }`}
+                  />
+                )}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          {logSource !== 'servers' && (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={localAiLoading}
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => void fetchLocalAiLogs(logSource, false)}
+            >
+              Refresh
+            </Button>
+          )}
           <Button
             size="sm"
             variant="primary"
@@ -455,6 +825,12 @@ export function LogsPage() {
           <Button
             size="sm"
             variant="secondary"
+            disabled={logSource === 'ollama' || logSource === 'llama-cpp'}
+            title={
+              logSource === 'ollama' || logSource === 'llama-cpp'
+                ? 'External OS log files are read-only'
+                : 'Clear managed server logs'
+            }
             icon={<Trash2 className="w-3.5 h-3.5" />}
             onClick={() => clearLogs(serverFilter)}
           >
@@ -489,113 +865,220 @@ export function LogsPage() {
       </div>
 
       {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          {groups.length > 0 && (
+      <div className="space-y-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {groups.length > 0 && (logSource === 'all' || logSource === 'servers') && (
+              <Select
+                ariaLabel="Filter by group"
+                value={groupFilter}
+                onChange={(v) => {
+                  setGroupFilter(v);
+                  setServerFilter('all');
+                }}
+                className="w-40"
+                options={[
+                  { value: 'all', label: `All Groups (${groups.length})` },
+                  ...groups.map((g) => ({ value: g.id, label: g.name })),
+                ]}
+              />
+            )}
+
+            {(logSource === 'all' || logSource === 'servers') && (
+              <Select
+                ariaLabel="Filter by server"
+                value={serverFilter}
+                onChange={setServerFilter}
+                className="w-44"
+                options={[
+                  { value: 'all', label: `All Servers (${availableServers.length})` },
+                  ...availableServers.map((s) => ({ value: s.id, label: s.name })),
+                ]}
+              />
+            )}
+
             <Select
-              ariaLabel="Filter by group"
-              value={groupFilter}
-              onChange={(v) => {
-                setGroupFilter(v);
-                setServerFilter('all');
-              }}
-              className="w-40"
+              ariaLabel="Filter by time range"
+              value={timeRange}
+              onChange={(v) => setTimeRange(v as TimeRangeMode)}
+              className="w-28"
               options={[
-                { value: 'all', label: `All Groups (${groups.length})` },
-                ...groups.map((g) => ({ value: g.id, label: g.name })),
+                { value: 'all', label: 'All Time' },
+                { value: '5m', label: 'Last 5m' },
+                { value: '15m', label: 'Last 15m' },
+                { value: '1h', label: 'Last 1h' },
+                { value: '24h', label: 'Last 24h' },
               ]}
             />
-          )}
 
-          <Select
-            ariaLabel="Filter by server"
-            value={serverFilter}
-            onChange={setServerFilter}
-            className="w-44"
-            options={[
-              { value: 'all', label: `All Servers (${availableServers.length})` },
-              ...availableServers.map((s) => ({ value: s.id, label: s.name })),
-            ]}
-          />
+            <Select
+              ariaLabel="Filter by HTTP status"
+              value={httpFilter}
+              onChange={(v) => setHttpFilter(v as typeof httpFilter)}
+              className="w-28"
+              options={[
+                { value: 'all', label: 'All Status' },
+                { value: '2xx', label: 'HTTP 2xx' },
+                { value: '4xx', label: 'HTTP 4xx' },
+                { value: '5xx', label: 'HTTP 5xx' },
+              ]}
+            />
 
-          <Select
-            ariaLabel="Filter by HTTP status"
-            value={httpFilter}
-            onChange={(v) => setHttpFilter(v as typeof httpFilter)}
-            className="w-28"
-            options={[
-              { value: 'all', label: 'All Status' },
-              { value: '2xx', label: 'HTTP 2xx' },
-              { value: '4xx', label: 'HTTP 4xx' },
-              { value: '5xx', label: 'HTTP 5xx' },
-            ]}
-          />
+            <div className="apple-segment-group">
+              {LEVELS.map((lvl) => {
+                const active = enabledLevels[lvl];
+                const accentText =
+                  lvl === 'ERROR'
+                    ? 'text-error'
+                    : lvl === 'WARN'
+                    ? 'text-warning'
+                    : lvl === 'DEBUG'
+                    ? 'text-secondary'
+                    : 'text-accent';
+                return (
+                  <button
+                    key={lvl}
+                    type="button"
+                    data-active={active}
+                    onClick={() =>
+                      setEnabledLevels((prev) => ({ ...prev, [lvl]: !prev[lvl] }))
+                    }
+                    className={`apple-segment-item px-2 py-1 text-[12px] font-mono font-medium cursor-pointer ${
+                      active ? accentText : 'text-muted opacity-65 hover:opacity-100'
+                    }`}
+                  >
+                    {lvl}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          <div className="apple-segment-group">
-            {LEVELS.map((lvl) => {
-              const active = enabledLevels[lvl];
-              const accentText =
-                lvl === 'ERROR'
-                  ? 'text-error'
-                  : lvl === 'WARN'
-                  ? 'text-warning'
-                  : lvl === 'DEBUG'
-                  ? 'text-secondary'
-                  : 'text-accent';
-              return (
-                <button
-                  key={lvl}
-                  type="button"
-                  data-active={active}
-                  onClick={() =>
-                    setEnabledLevels((prev) => ({ ...prev, [lvl]: !prev[lvl] }))
-                  }
-                  className={`apple-segment-item px-2 py-1 text-[12px] font-mono font-medium cursor-pointer ${
-                    active ? accentText : 'text-muted opacity-65 hover:opacity-100'
-                  }`}
-                >
-                  {lvl}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              placeholder={regexMode ? 'Include regex...' : 'Search logs...'}
+              mono
+              className="w-48"
+            />
+            <SearchField
+              value={excludeQuery}
+              onChange={setExcludeQuery}
+              placeholder={regexMode ? 'Exclude regex...' : 'Exclude...'}
+              mono
+              className="w-40"
+            />
+            <Button
+              size="sm"
+              variant={caseSensitive ? 'primary' : 'outline'}
+              onClick={() => setCaseSensitive((c) => !c)}
+              title="Case-sensitive match"
+              aria-label="Toggle case-sensitive search"
+              icon={<CaseSensitive className="w-3.5 h-3.5" />}
+            >
+              Aa
+            </Button>
+            <Button
+              size="sm"
+              variant={regexMode ? 'primary' : 'outline'}
+              onClick={() => setRegexMode((r) => !r)}
+              title="Toggle regular expression search"
+              icon={<Regex className="w-3.5 h-3.5" />}
+            >
+              Regex
+            </Button>
+            <Button
+              size="sm"
+              variant={bookmarkedOnly ? 'primary' : 'outline'}
+              onClick={() => setBookmarkedOnly((b) => !b)}
+              title="Show bookmarked log lines only (saved across restarts)"
+              icon={<Bookmark className="w-3.5 h-3.5" />}
+            >
+              {bookmarkCount > 0 ? `Saved (${bookmarkCount})` : 'Saved'}
+            </Button>
+            {bookmarkCount > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setBookmarksDialogOpen(true)}
+                title="View all persistently saved bookmarks"
+              >
+                Manage
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant={lineWrap ? 'primary' : 'outline'}
+              onClick={() => setLineWrap((w) => !w)}
+              title="Toggle line wrap"
+              icon={<WrapText className="w-3.5 h-3.5" />}
+            >
+              Wrap
+            </Button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchField
-            value={search}
-            onChange={setSearch}
-            placeholder={regexMode ? 'Regex pattern...' : 'Search logs...'}
-            mono
-            className="w-56"
-          />
-          <Button
-            size="sm"
-            variant={regexMode ? 'primary' : 'outline'}
-            onClick={() => setRegexMode((r) => !r)}
-            title="Toggle regular expression search"
-            icon={<Regex className="w-3.5 h-3.5" />}
-          >
-            Regex
-          </Button>
-          <Button
-            size="sm"
-            variant={bookmarkedOnly ? 'primary' : 'outline'}
-            onClick={() => setBookmarkedOnly((b) => !b)}
-            title="Show bookmarked log lines only"
-            icon={<Bookmark className="w-3.5 h-3.5" />}
-          >
-            {bookmarks.size > 0 ? `Saved (${bookmarks.size})` : 'Saved'}
-          </Button>
-          <Button
-            size="sm"
-            variant={lineWrap ? 'primary' : 'outline'}
-            onClick={() => setLineWrap((w) => !w)}
-            title="Toggle line wrap"
-            icon={<WrapText className="w-3.5 h-3.5" />}
-          >
-            Wrap
-          </Button>
+        {/* Quick Preset Chips */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-muted mr-1">Presets:</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEnabledLevels({ INFO: false, WARN: true, ERROR: true, DEBUG: false });
+                setRegexMode(false);
+                setSearch('');
+              }}
+              className="apple-btn apple-btn-outline px-2 py-0.5 rounded-md text-warning cursor-pointer"
+            >
+              Errors + Warns
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnabledLevels({ INFO: true, WARN: true, ERROR: true, DEBUG: true });
+                setRegexMode(true);
+                setSearch('out of memory|cuda error|oom|kv cache full|failed to allocate|low vram');
+              }}
+              className="apple-btn apple-btn-outline px-2 py-0.5 rounded-md text-error cursor-pointer"
+            >
+              OOM / CUDA
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnabledLevels({ INFO: true, WARN: true, ERROR: true, DEBUG: true });
+                setHttpFilter('5xx');
+                setRegexMode(false);
+              }}
+              className="apple-btn apple-btn-outline px-2 py-0.5 rounded-md text-secondary cursor-pointer"
+            >
+              HTTP 5xx
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnabledLevels({ INFO: true, WARN: true, ERROR: true, DEBUG: true });
+                setHttpFilter('4xx');
+                setRegexMode(false);
+              }}
+              className="apple-btn apple-btn-outline px-2 py-0.5 rounded-md text-secondary cursor-pointer"
+            >
+              HTTP 4xx
+            </button>
+          </div>
+
+          {hasActiveFilters && (
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<RotateCcw className="w-3 h-3" />}
+              onClick={resetFilters}
+            >
+              Reset Filters
+            </Button>
+          )}
         </div>
       </div>
 
@@ -603,22 +1086,89 @@ export function LogsPage() {
         <div className="text-[12px] text-error font-mono shrink-0">Regex error: {regexError}</div>
       )}
 
+      {localAiError && logSource !== 'servers' && (
+        <div className="text-[12px] text-error font-mono shrink-0">
+          Local AI log read error: {localAiError}
+        </div>
+      )}
+
+      {(logSource === 'ollama' || logSource === 'llama-cpp') &&
+        (() => {
+          const status: LocalAiLogSourceStatus | undefined =
+            logSource === 'ollama'
+              ? localAiData?.sources.ollama
+              : localAiData?.sources.llamaCpp;
+          if (!status) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-elevated/45 px-3.5 py-2 text-[12px] shrink-0">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 font-medium text-primary">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      status.reachable ? 'bg-success' : 'bg-muted/60'
+                    }`}
+                  />
+                  {status.label} {status.reachable ? 'Online' : 'Offline'}
+                </span>
+                <span className="text-muted font-mono truncate">{status.endpoint}</span>
+                {status.models.length > 0 && (
+                  <span className="text-accent font-mono">
+                    {status.models.length} model{status.models.length === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 min-w-0 font-mono text-secondary truncate">
+                <span className="truncate selectable-text">
+                  {status.logPath ? `Source: ${status.logPath}` : 'Source: none found'}
+                </span>
+                <span className="text-muted">({status.lineCount} lines)</span>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Virtualized / Wrapped Log Canvas */}
       {filtered.length === 0 ? (
-        <EmptyState
-          icon={<ScrollText className="w-5 h-5" />}
-          title="No log entries to display"
-          description={
-            servers.length === 0
-              ? 'Configure and start a server to capture live stdout and stderr streams here.'
-              : 'No logs match the active server, group, severity, or search filters.'
-          }
-        />
+        (() => {
+          const aiStatus =
+            logSource === 'ollama'
+              ? localAiData?.sources.ollama
+              : logSource === 'llama-cpp'
+              ? localAiData?.sources.llamaCpp
+              : undefined;
+          const title =
+            logSource === 'ollama'
+              ? 'No Ollama logs found'
+              : logSource === 'llama-cpp'
+              ? 'No llama.cpp logs found'
+              : 'No log entries to display';
+          const description = aiStatus
+            ? `${aiStatus.note || 'No readable log lines are available yet.'}${
+                aiStatus.checkedPaths.length > 0
+                  ? ` Checked: ${aiStatus.checkedPaths.slice(0, 3).join(', ')}.`
+                  : ''
+              }`
+            : servers.length === 0
+            ? 'Configure and start a server to capture live stdout and stderr streams here.'
+            : 'No logs match the active server, group, severity, or search filters.';
+          return (
+            <EmptyState
+              icon={<ScrollText className="w-5 h-5" />}
+              title={title}
+              description={description}
+            />
+          );
+        })()
       ) : (
-        <div className="flex-1 min-h-0 rounded-xl border border-border-subtle bg-surface flex flex-col overflow-hidden">
+        <div className="relative flex-1 min-h-0 rounded-xl border border-border-subtle bg-surface flex flex-col overflow-hidden">
           <div
             ref={containerRef}
-            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              setScrollTop(el.scrollTop);
+              const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+              setIsAtBottom(atBottom);
+            }}
             className="flex-1 overflow-y-auto font-mono text-[13px]"
           >
             {lineWrap ? (
@@ -639,15 +1189,41 @@ export function LogsPage() {
             )}
           </div>
 
+          {!isAtBottom && (
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              className="apple-btn apple-btn-primary absolute right-4 bottom-12 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium shadow-lg cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+              Jump to latest
+            </button>
+          )}
+
           <div className="flex items-center justify-between px-4 py-2 border-t border-border-subtle bg-elevated/40 text-[12px] text-secondary shrink-0">
             <div className="flex items-center gap-3 font-mono tabular-nums">
-              <span>{paused ? 'Paused' : 'Streaming'}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    paused
+                      ? 'bg-warning'
+                      : logSource !== 'servers' && sseConnected
+                      ? 'bg-success'
+                      : 'bg-accent'
+                  }`}
+                />
+                {paused
+                  ? 'Paused'
+                  : logSource !== 'servers' && sseConnected
+                  ? 'Live SSE'
+                  : 'Streaming'}
+              </span>
               <span>-</span>
               <span>{filtered.length} lines</span>
-              {bookmarks.size > 0 && (
+              {bookmarkCount > 0 && (
                 <>
                   <span>-</span>
-                  <span>{bookmarks.size} bookmarked</span>
+                  <span>{bookmarkCount} saved</span>
                 </>
               )}
             </div>
@@ -658,6 +1234,75 @@ export function LogsPage() {
           </div>
         </div>
       )}
+
+      {/* Persistent Bookmarks Manager Dialog */}
+      <Dialog
+        open={bookmarksDialogOpen}
+        onClose={() => setBookmarksDialogOpen(false)}
+        title="Saved Log Bookmarks"
+        description="Persisted locally across page switches and app restarts."
+        maxWidth="max-w-2xl"
+        footer={
+          <>
+            <Button
+              variant="danger"
+              disabled={bookmarkCount === 0}
+              onClick={() => {
+                setSavedBookmarks({});
+                setBookmarkedOnly(false);
+                pushToast('info', 'Cleared all saved log bookmarks');
+              }}
+            >
+              Clear All
+            </Button>
+            <Button variant="primary" onClick={() => setBookmarksDialogOpen(false)}>
+              Close
+            </Button>
+          </>
+        }
+      >
+        {savedBookmarkList.length === 0 ? (
+          <div className="text-[13px] text-muted py-6 text-center">
+            No bookmarks saved yet. Click the bookmark icon on any log line to keep it here.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-[55vh] overflow-y-auto">
+            {savedBookmarkList.map((bm) => (
+              <div
+                key={bm.key}
+                className="rounded-lg border border-border-subtle bg-elevated/35 p-3 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-mono text-secondary tabular-nums">
+                      {formatTimestamp(bm.timestamp, settings.logs.timestampFormat)}
+                    </span>
+                    <span className="font-medium text-primary">{bm.serverName}</span>
+                    <span className="font-mono text-accent">{bm.level}</span>
+                  </div>
+                  <div className="font-mono text-[12px] text-primary break-all selectable-text">
+                    {bm.message}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSavedBookmarks((prev) => {
+                      const next = { ...prev };
+                      delete next[bm.key];
+                      return next;
+                    })
+                  }
+                  aria-label="Remove saved bookmark"
+                  className="apple-btn apple-btn-ghost p-1 rounded text-muted hover:text-error shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Dialog>
 
       {/* JSON Log Inspector Dialog */}
       <Dialog

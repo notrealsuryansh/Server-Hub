@@ -55,6 +55,121 @@ export async function checkOllamaStatus(rawUrl: string): Promise<OllamaStatus> {
   }
 }
 
+export interface OllamaUnloadResult {
+  ok: boolean;
+  url: string;
+  unloaded: string[];
+  failed: Array<{ model: string; error: string }>;
+  error?: string;
+}
+
+export async function unloadOllamaModels(input: {
+  ollamaUrl: string;
+  model?: string;
+  all?: boolean;
+}): Promise<OllamaUnloadResult> {
+  let baseUrl = 'http://127.0.0.1:11434';
+  try {
+    baseUrl = validateOllamaEndpoint(input.ollamaUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      url: input.ollamaUrl,
+      unloaded: [],
+      failed: [],
+      error: err instanceof Error ? err.message : 'Invalid Ollama URL',
+    };
+  }
+
+  let targets: string[] = [];
+  if (input.all) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(`${baseUrl}/api/ps`, { signal: controller.signal });
+      if (!res.ok) {
+        return {
+          ok: false,
+          url: baseUrl,
+          unloaded: [],
+          failed: [],
+          error: `Ollama /api/ps returned HTTP ${res.status}`,
+        };
+      }
+      const json = (await res.json()) as { models?: Array<{ name?: string; model?: string }> };
+      targets = Array.isArray(json.models)
+        ? json.models.map((m) => String(m.name || m.model || '').trim()).filter(Boolean)
+        : [];
+    } catch {
+      return {
+        ok: false,
+        url: baseUrl,
+        unloaded: [],
+        failed: [],
+        error: `Ollama daemon not responding at ${baseUrl}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (targets.length === 0) {
+      return { ok: true, url: baseUrl, unloaded: [], failed: [] };
+    }
+  } else {
+    const trimmed = String(input.model || '').trim();
+    if (!trimmed || trimmed.length > 180) {
+      return {
+        ok: false,
+        url: baseUrl,
+        unloaded: [],
+        failed: [],
+        error: 'A valid model name is required.',
+      };
+    }
+    targets = [trimmed];
+  }
+
+  const unloaded: string[] = [];
+  const failed: Array<{ model: string; error: string }> = [];
+
+  for (const model of targets) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          keep_alive: 0,
+          stream: false,
+        }),
+      });
+      if (!res.ok) {
+        failed.push({ model, error: `HTTP ${res.status}` });
+      } else {
+        unloaded.push(model);
+      }
+    } catch (err) {
+      failed.push({
+        model,
+        error: err instanceof Error ? err.message : 'Request failed',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: failed.length === 0,
+    url: baseUrl,
+    unloaded,
+    failed,
+    error: failed.length > 0 ? failed[0].error : undefined,
+  };
+}
+
 export function buildDeterministicLogDiagnostics(logs: LogEntry[]) {
   const errors = logs.filter((l) => l.level === 'ERROR');
   const warnings = logs.filter((l) => l.level === 'WARN');

@@ -1,26 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GitFork, RefreshCw, ShieldAlert, Skull } from 'lucide-react';
-import type { ProcessInfo } from '../shared/types';
+import { Cpu, GitFork, RefreshCw, ShieldAlert, Skull } from 'lucide-react';
+import type { AiProcessTelemetryResponse, ProcessInfo } from '../shared/types';
 import { api } from '../lib/api';
 import { formatMb } from '../lib/format';
+import { AiTelemetryPanel } from '../components/processes/AiTelemetryPanel';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { Dialog } from '../components/ui/DialogAndMenu';
 import { Button, FilterBar, SearchField, Switch } from '../components/ui/Primitives';
 import { useToast } from '../components/ui/Toast';
+import { useServerHub } from '../context/ServerHubContext';
 
 export function ProcessesPage() {
   const { pushToast } = useToast();
+  const { navigateToLogs } = useServerHub();
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [aiTelemetry, setAiTelemetry] = useState<AiProcessTelemetryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [hierarchyMode, setHierarchyMode] = useState(false);
   const [onlyManaged, setOnlyManaged] = useState(false);
+  const [onlyLocalAi, setOnlyLocalAi] = useState(false);
+  const [aiRuntimeFilter, setAiRuntimeFilter] = useState<'all' | 'ollama' | 'llama-cpp'>('all');
+  const [unloadingOllamaModel, setUnloadingOllamaModel] = useState<string | null>(null);
+  const [unloadingAllOllama, setUnloadingAllOllama] = useState(false);
   const [confirmKill, setConfirmKill] = useState<ProcessInfo | null>(null);
 
   const load = useCallback(async () => {
     try {
       const res = await api.listProcesses();
       setProcesses(res.processes);
+      if (res.aiTelemetry) setAiTelemetry(res.aiTelemetry);
     } catch (err) {
       pushToast('error', 'Failed to list OS processes', err instanceof Error ? err.message : undefined);
     } finally {
@@ -53,10 +62,30 @@ export function ProcessesPage() {
     return depths;
   }, [processes]);
 
+  const localAiCount = useMemo(
+    () => processes.filter((p) => p.aiRuntime === 'ollama' || p.aiRuntime === 'llama-cpp').length,
+    [processes]
+  );
+
+  const isQuickAiFiltered = onlyLocalAi || aiRuntimeFilter !== 'all';
+
+  const handleToggleQuickAiFilter = () => {
+    if (isQuickAiFiltered) {
+      setOnlyLocalAi(false);
+      setAiRuntimeFilter('all');
+    } else {
+      setOnlyLocalAi(true);
+      setAiRuntimeFilter('all');
+      setOnlyManaged(false);
+    }
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = processes.filter((p) => {
       if (onlyManaged && !p.managedServerId) return false;
+      if (aiRuntimeFilter !== 'all' && p.aiRuntime !== aiRuntimeFilter) return false;
+      if (onlyLocalAi && !p.aiRuntime) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -69,7 +98,7 @@ export function ProcessesPage() {
       list = [...list].sort((a, b) => a.ppid - b.ppid || a.pid - b.pid);
     }
     return list;
-  }, [hierarchyMode, onlyManaged, processes, search]);
+  }, [aiRuntimeFilter, hierarchyMode, onlyLocalAi, onlyManaged, processes, search]);
 
   const handleKill = async (proc: ProcessInfo, signal: 'SIGTERM' | 'SIGKILL') => {
     try {
@@ -79,6 +108,50 @@ export function ProcessesPage() {
       setTimeout(load, 400);
     } catch (err) {
       pushToast('error', 'Termination blocked', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const handleUnloadOllamaModel = async (model: string) => {
+    setUnloadingOllamaModel(model);
+    try {
+      const res = await api.unloadOllamaModel({ model });
+      if (res.ok) {
+        pushToast('success', `Unloaded ${model}`, 'Released Ollama model from memory / GPU VRAM.');
+      } else {
+        pushToast('error', `Failed to unload ${model}`, res.error || 'Ollama returned an error');
+      }
+      await load();
+    } catch (err) {
+      pushToast('error', `Failed to unload ${model}`, err instanceof Error ? err.message : undefined);
+    } finally {
+      setUnloadingOllamaModel(null);
+    }
+  };
+
+  const handleUnloadAllOllama = async () => {
+    setUnloadingAllOllama(true);
+    try {
+      const res = await api.unloadOllamaModel({ all: true });
+      if (res.ok) {
+        pushToast(
+          'success',
+          res.unloaded.length > 0
+            ? `Unloaded ${res.unloaded.length} Ollama model${res.unloaded.length === 1 ? '' : 's'}`
+            : 'No Ollama models were loaded',
+          res.unloaded.length > 0 ? res.unloaded.join(', ') : undefined
+        );
+      } else {
+        pushToast(
+          'warning',
+          `Unloaded ${res.unloaded.length}, ${res.failed.length} failed`,
+          res.failed[0]?.error || res.error
+        );
+      }
+      await load();
+    } catch (err) {
+      pushToast('error', 'Failed to unload Ollama models', err instanceof Error ? err.message : undefined);
+    } finally {
+      setUnloadingAllOllama(false);
     }
   };
 
@@ -105,6 +178,12 @@ export function ProcessesPage() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-primary truncate">{p.name}</span>
+                {p.aiRuntime === 'ollama' && (
+                  <span className="text-[11px] font-medium text-teal-700 dark:text-teal-300">Ollama</span>
+                )}
+                {p.aiRuntime === 'llama-cpp' && (
+                  <span className="text-[11px] font-medium text-violet-700 dark:text-violet-300">llama.cpp</span>
+                )}
                 {p.managedServerId && (
                   <span className="text-[11px] text-accent font-medium">Managed</span>
                 )}
@@ -157,6 +236,22 @@ export function ProcessesPage() {
       ),
     },
     {
+      key: 'vram',
+      header: 'VRAM',
+      align: 'right',
+      sortable: true,
+      sortValue: (p) => p.gpuVramMb ?? -1,
+      render: (p) => (
+        <span
+          className={`font-mono tabular-nums ${
+            p.gpuVramMb === null || p.gpuVramMb === undefined ? 'text-muted' : 'text-primary'
+          }`}
+        >
+          {p.gpuVramMb === null || p.gpuVramMb === undefined ? '—' : formatMb(p.gpuVramMb)}
+        </span>
+      ),
+    },
+    {
       key: 'action',
       header: 'Action',
       align: 'right',
@@ -183,10 +278,36 @@ export function ProcessesPage() {
             Live operating system process table ({processes.length} active) with hierarchy and safe termination.
           </p>
         </div>
-        <Button size="sm" variant="secondary" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={load}>
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant={isQuickAiFiltered ? 'primary' : 'outline'}
+            icon={<Cpu className="w-3.5 h-3.5" />}
+            aria-pressed={isQuickAiFiltered}
+            onClick={handleToggleQuickAiFilter}
+            title="Show only Ollama and llama.cpp processes"
+          >
+            AI Runtimes Only ({localAiCount})
+          </Button>
+          <Button size="sm" variant="secondary" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={load}>
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      <AiTelemetryPanel
+        telemetry={aiTelemetry}
+        runtimeFilter={aiRuntimeFilter}
+        onSelectRuntimeFilter={(next) => {
+          setAiRuntimeFilter(next);
+          if (next !== 'all') setOnlyLocalAi(false);
+        }}
+        onOpenLogs={(preset) => navigateToLogs(preset)}
+        unloadingOllamaModel={unloadingOllamaModel}
+        unloadingAllOllama={unloadingAllOllama}
+        onUnloadOllamaModel={(model) => void handleUnloadOllamaModel(model)}
+        onUnloadAllOllama={() => void handleUnloadAllOllama()}
+      />
 
       <FilterBar>
         <SearchField
@@ -204,6 +325,17 @@ export function ProcessesPage() {
           <label className="flex items-center gap-2 text-[13px] text-secondary cursor-pointer">
             <span>Managed Only</span>
             <Switch checked={onlyManaged} onChange={setOnlyManaged} ariaLabel="Only managed servers" />
+          </label>
+          <label className="flex items-center gap-2 text-[13px] text-secondary cursor-pointer">
+            <span>Local AI Only</span>
+            <Switch
+              checked={onlyLocalAi}
+              onChange={(checked) => {
+                setOnlyLocalAi(checked);
+                if (checked) setAiRuntimeFilter('all');
+              }}
+              ariaLabel="Only Ollama and llama.cpp processes"
+            />
           </label>
         </div>
       </FilterBar>

@@ -137,8 +137,8 @@ function RuntimeGaugeCard({
 
   return (
     <div
-      className={`rounded-xl border bg-surface/90 p-4 flex flex-col gap-3.5 transition-colors ${
-        isFiltered ? 'border-accent/60' : 'border-border-subtle'
+      className={`rounded-xl glass-card p-4 flex flex-col gap-3.5 transition-colors ${
+        isFiltered ? '!border-accent/60' : ''
       }`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -195,7 +195,7 @@ function RuntimeGaugeCard({
       {data.loadedModels.length > 0 && (
         <div className="border-t border-border-subtle/70 pt-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted font-medium">
+            <div className="text-[11px] uppercase tracking-wider text-muted font-medium">
               Loaded Models
             </div>
             {isOllama && data.loadedModels.length > 1 && onUnloadAll && (
@@ -203,7 +203,7 @@ function RuntimeGaugeCard({
                 type="button"
                 disabled={Boolean(unloadingAll || unloadingModel)}
                 onClick={onUnloadAll}
-                className="apple-btn text-[10px] font-medium px-1.5 py-0.5 rounded border border-border-subtle text-secondary hover:text-error hover:border-error/40 disabled:opacity-45 cursor-pointer inline-flex items-center gap-1"
+                className="apple-btn text-[11px] font-medium px-2 py-0.5 rounded border border-border-subtle text-secondary hover:text-error hover:border-error/40 disabled:opacity-45 cursor-pointer inline-flex items-center gap-1"
               >
                 {unloadingAll ? (
                   <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -234,7 +234,7 @@ function RuntimeGaugeCard({
                       onClick={() => onUnloadModel(model.name)}
                       title={`Unload ${model.name} from memory to free VRAM`}
                       aria-label={`Unload model ${model.name}`}
-                      className="apple-btn text-[10px] font-sans font-medium px-2 py-0.5 rounded border border-border-subtle bg-elevated/60 text-secondary hover:text-error hover:border-error/40 disabled:opacity-45 cursor-pointer inline-flex items-center gap-1"
+                      className="apple-btn text-[11px] font-sans font-medium px-2 py-0.5 rounded border border-border-subtle bg-elevated/60 text-secondary hover:text-error hover:border-error/40 disabled:opacity-45 cursor-pointer inline-flex items-center gap-1"
                     >
                       {isBusy ? (
                         <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -269,7 +269,7 @@ function RuntimeGaugeCard({
                 type="button"
                 disabled={Boolean(unloadingAll || unloadingModel)}
                 onClick={onUnloadAll}
-                className={`apple-btn text-[10px] font-medium px-2 py-0.5 rounded border cursor-pointer disabled:opacity-45 inline-flex items-center gap-1 ${
+                className={`apple-btn text-[11px] font-medium px-2 py-0.5 rounded border cursor-pointer disabled:opacity-45 inline-flex items-center gap-1 ${
                   data.vramAlert.level === 'critical'
                     ? 'border-error/50 hover:bg-error/15'
                     : 'border-warning/50 hover:bg-warning/15'
@@ -283,7 +283,7 @@ function RuntimeGaugeCard({
               <button
                 type="button"
                 onClick={() => onOpenLogs({ source: data.id, preset: 'oom' })}
-                className={`apple-btn text-[10px] font-medium px-2 py-0.5 rounded border cursor-pointer ${
+                className={`apple-btn text-[11px] font-medium px-2 py-0.5 rounded border cursor-pointer ${
                   data.vramAlert.level === 'critical'
                     ? 'border-error/40 hover:bg-error/15'
                     : 'border-warning/40 hover:bg-warning/15'
@@ -302,7 +302,7 @@ function RuntimeGaugeCard({
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-medium">OOM / GPU memory warning in logs</div>
-              <div className="font-mono text-[10px] text-error/90 truncate selectable-text">
+              <div className="font-mono text-[11px] text-error/90 truncate selectable-text">
                 {data.recentOomWarning}
               </div>
             </div>
@@ -311,7 +311,7 @@ function RuntimeGaugeCard({
             <button
               type="button"
               onClick={() => onOpenLogs({ source: data.id, preset: 'oom' })}
-              className="apple-btn text-[10px] font-medium px-2 py-0.5 rounded border border-error/40 hover:bg-error/15 shrink-0 cursor-pointer"
+              className="apple-btn text-[11px] font-medium px-2 py-0.5 rounded border border-error/40 hover:bg-error/15 shrink-0 cursor-pointer"
             >
               Logs
             </button>
@@ -391,8 +391,8 @@ export function AiTelemetryPanel({
         />
         <RuntimeGaugeCard
           data={telemetry.llamaCpp}
-          accentColor="#8b5cf6"
-          iconBg="text-violet-700 dark:text-violet-300 bg-violet-500/12 border-violet-500/25"
+          accentColor="#0ea5e9"
+          iconBg="text-sky-700 dark:text-sky-300 bg-sky-500/12 border-sky-500/25"
           isFiltered={runtimeFilter === 'llama-cpp'}
           onToggleFilter={() =>
             onSelectRuntimeFilter(runtimeFilter === 'llama-cpp' ? 'all' : 'llama-cpp')

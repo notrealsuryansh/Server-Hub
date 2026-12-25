@@ -17,6 +17,7 @@ import { apiUrl } from '../../lib/apiBase';
 import { formatMb, formatTimestamp } from '../../lib/format';
 import { useServerHub } from '../../context/ServerHubContext';
 import { Button, SearchField, Select, StatusIndicator } from '../ui/Primitives';
+import { AnsiOutput } from '../terminal/AnsiOutput';
 
 interface WorkbenchTerm {
   id: string;
@@ -63,17 +64,23 @@ export function SplitWorkbench() {
   const attachTermStream = useCallback((id: string) => {
     streamRef.current?.close();
     const es = new EventSource(apiUrl(`/api/terminal/sessions/${id}/stream`));
+    let isFirst = true;
     es.addEventListener('data', (ev) => {
       try {
         const chunk = JSON.parse((ev as MessageEvent).data) as string;
-        setTerm((prev) =>
-          prev && prev.id === id
-            ? { ...prev, output: (prev.output + chunk).slice(-32000) }
-            : prev
-        );
+        setTerm((prev) => {
+          if (!prev || prev.id !== id) return prev;
+          const next = isFirst ? chunk : prev.output + chunk;
+          return { ...prev, output: next.slice(-32000) };
+        });
+        isFirst = false;
       } catch {
         // ignore parse errors
       }
+    });
+    es.addEventListener('clear', () => {
+      isFirst = false;
+      setTerm((prev) => (prev && prev.id === id ? { ...prev, output: '' } : prev));
     });
     streamRef.current = es;
   }, []);
@@ -146,13 +153,13 @@ export function SplitWorkbench() {
 
   useEffect(() => {
     if (logViewportRef.current) {
-      logViewportRef.current.scrollTop = logViewportRef.current.scrollHeight;
+      logViewportRef.current.scrollTo({ top: logViewportRef.current.scrollHeight, behavior: 'auto' });
     }
   }, [filteredLogs.length, workbenchOpen]);
 
   useEffect(() => {
     if (termViewportRef.current) {
-      termViewportRef.current.scrollTop = termViewportRef.current.scrollHeight;
+      termViewportRef.current.scrollTo({ top: termViewportRef.current.scrollHeight, behavior: 'auto' });
     }
   }, [term?.output, workbenchOpen]);
 
@@ -412,57 +419,58 @@ export function SplitWorkbench() {
           </div>
 
           {/* Right Pane: Embedded Interactive Terminal */}
-          <div className="flex flex-col min-h-0 bg-[#050507] text-[#E4E4E7]">
-            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border-subtle bg-surface/80 shrink-0">
+          <div className="flex flex-col min-h-0 bg-[#0c0d12] text-[#e4e4e7]">
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-white/10 bg-[#15171e] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <TerminalIcon className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                <span className="text-[13px] font-semibold text-primary">Interactive Terminal</span>
+                <TerminalIcon className="w-3.5 h-3.5 text-[#38bdf8]" />
+                <span className="text-[13px] font-semibold text-[#f4f4f5]">Interactive Terminal</span>
                 {term && (
-                  <span className="text-[11px] font-mono text-muted truncate">{term.title}</span>
+                  <span className="text-[11px] font-mono text-[#8b909d] truncate">{term.title}</span>
                 )}
               </div>
 
               <div className="flex items-center gap-1">
                 {term && (
                   <>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon={<Square className="w-3 h-3 text-warning" />}
+                    <button
+                      type="button"
                       onClick={() => void api.interruptTerminal(term.id)}
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-[#d4d4d8] hover:text-white hover:bg-white/10 cursor-pointer"
                     >
+                      <Square className="w-3 h-3 text-amber-400" />
                       Ctrl+C
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon={<Trash2 className="w-3 h-3" />}
+                    </button>
+                    <button
+                      type="button"
                       onClick={async () => {
                         await api.clearTerminal(term.id);
                         setTerm((prev) => (prev ? { ...prev, output: '' } : prev));
                       }}
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-[#d4d4d8] hover:text-white hover:bg-white/10 cursor-pointer"
                     >
+                      <Trash2 className="w-3 h-3" />
                       Clear
-                    </Button>
+                    </button>
                   </>
                 )}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={<Plus className="w-3 h-3" />}
+                <button
+                  type="button"
                   onClick={() => void createNewTerminal()}
                   title="New shell session"
-                />
-                <Button
-                  size="xs"
-                  variant="ghost"
+                  className="inline-flex items-center justify-center h-7 w-7 rounded-md text-[#d4d4d8] hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setWorkbenchOpen(false);
                     setRoute('terminal');
                   }}
+                  className="inline-flex items-center h-7 px-2 rounded-md text-[11px] font-medium text-[#38bdf8] hover:bg-[#38bdf8]/15 cursor-pointer"
                 >
                   Full
-                </Button>
+                </button>
               </div>
             </div>
 
@@ -471,23 +479,24 @@ export function SplitWorkbench() {
               style={{ fontSize: `${settings.terminal.fontSize || 13}px` }}
               className="flex-1 min-h-0 overflow-y-auto p-3.5 font-mono leading-relaxed whitespace-pre-wrap break-words m-0"
             >
-              {term?.output || 'Connected to workspace shell...\n'}
+              <AnsiOutput text={term?.output || 'Connected to workspace shell...\n'} />
             </pre>
 
             <form
               onSubmit={sendCommand}
-              className="flex items-center gap-2 px-3.5 py-2.5 border-t border-border-subtle bg-surface/40 shrink-0"
+              className="flex items-center gap-2 px-3.5 py-2.5 border-t border-white/10 bg-[#11131a] shrink-0"
             >
-              <span className="font-mono text-[13px] text-[var(--accent-text)] select-none">$</span>
+              <span className="font-mono text-[13px] font-semibold text-[#4ade80] select-none">$</span>
               <input
                 type="text"
                 aria-label="Workbench terminal command"
                 value={termInput}
                 onChange={(e) => setTermInput(e.target.value)}
                 onKeyDown={handleTermKey}
-                style={{ fontSize: `${settings.terminal.fontSize || 13}px` }}
+                spellCheck={false}
+                style={{ fontSize: `${settings.terminal.fontSize || 13}px`, caretColor: '#4ade80' }}
                 placeholder="Run shell command (e.g. pwd, ls, docker ps)..."
-                className="flex-1 bg-transparent font-mono text-primary placeholder:text-muted focus:outline-none"
+                className="flex-1 bg-transparent border-0 p-0 font-mono text-[#e4e4e7] placeholder:text-[#71717a] outline-none focus:outline-none focus-visible:outline-none"
               />
             </form>
           </div>

@@ -10,13 +10,16 @@ import {
   GitBranch,
   RefreshCw,
   Save,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { FileEntry } from '../shared/types';
+import type { FileEntry, GitFileChange, GitStatusResult } from '../shared/types';
 import { api } from '../lib/api';
 import { downloadTextFile, formatBytes, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
+import { GitStatusBadges } from '../components/servers/GitStatusBadges';
+import { GitBranchSwitcher } from '../components/servers/GitBranchSwitcher';
 import { Dialog } from '../components/ui/DialogAndMenu';
 import { Button, Input, ListRowsSkeleton, PanelSkeleton } from '../components/ui/Primitives';
 import { useToast } from '../components/ui/Toast';
@@ -28,7 +31,12 @@ export function FilesPage() {
   const [rootPath, setRootPath] = useState('');
   const [currentDir, setCurrentDir] = useState('.');
   const [entries, setEntries] = useState<FileEntry[]>([]);
-  const [gitStatus, setGitStatus] = useState<{ available: boolean; branch: string | null; changes: string[] } | null>(null);
+  const [gitStatus, setGitStatus] = useState<{
+    available: boolean;
+    branch: string | null;
+    changes: string[];
+    status: GitStatusResult | null;
+  } | null>(null);
   const [selectedFile, setSelectedFile] = useState<{
     relativePath: string;
     name: string;
@@ -55,6 +63,8 @@ export function FilesPage() {
         setRootPath(res.root);
         setCurrentDir(res.currentRelative);
         setEntries(res.entries);
+        setSelectedFile(null);
+        setEditing(false);
       } catch (err) {
         pushToast('error', 'Cannot open directory', err instanceof Error ? err.message : undefined);
       } finally {
@@ -63,6 +73,19 @@ export function FilesPage() {
     },
     [pushToast]
   );
+
+  const refreshGitStatus = useCallback(async () => {
+    if (!settings.integrations.gitIntegration) {
+      setGitStatus(null);
+      return;
+    }
+    try {
+      const res = await api.getGitStatus('.');
+      setGitStatus(res);
+    } catch {
+      setGitStatus(null);
+    }
+  }, [settings.integrations.gitIntegration]);
 
   useEffect(() => {
     loadDirectory('.');
@@ -73,12 +96,54 @@ export function FilesPage() {
       setGitStatus(null);
       return;
     }
-    api.getGitStatus().then(setGitStatus).catch(() => setGitStatus(null));
-  }, [settings.integrations.gitIntegration]);
+    void refreshGitStatus();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshGitStatus();
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [refreshGitStatus, settings.integrations.gitIntegration]);
+
+  const getEntryGitInfo = useCallback(
+    (entry: FileEntry): { file?: GitFileChange; dirStaged: number; dirModified: number; dirUntracked: number; dirConflicted: number } | null => {
+      const list = gitStatus?.status?.changes;
+      if (!list || list.length === 0) return null;
+      const target = entry.relativePath.replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!entry.isDir) {
+        const hit = list.find((c) => c.path.replace(/\\/g, '/') === target);
+        return hit ? { file: hit, dirStaged: 0, dirModified: 0, dirUntracked: 0, dirConflicted: 0 } : null;
+      }
+      const prefix = `${target}/`;
+      let dirStaged = 0;
+      let dirModified = 0;
+      let dirUntracked = 0;
+      let dirConflicted = 0;
+      for (const c of list) {
+        const p = c.path.replace(/\\/g, '/');
+        if (p.startsWith(prefix)) {
+          if (c.conflicted) dirConflicted += 1;
+          else {
+            if (c.staged) dirStaged += 1;
+            if (c.unstaged) dirModified += 1;
+            if (c.untracked) dirUntracked += 1;
+          }
+        }
+      }
+      if (dirStaged === 0 && dirModified === 0 && dirUntracked === 0 && dirConflicted === 0) return null;
+      return { dirStaged, dirModified, dirUntracked, dirConflicted };
+    },
+    [gitStatus]
+  );
 
   const openFile = async (entry: FileEntry) => {
     if (entry.isDir) {
       loadDirectory(entry.relativePath);
+      return;
+    }
+    if (selectedFile?.relativePath === entry.relativePath) {
+      setSelectedFile(null);
+      setEditing(false);
       return;
     }
     setLoadingFile(true);
@@ -103,6 +168,7 @@ export function FilesPage() {
       setEditing(false);
       pushToast('success', 'File saved', selectedFile.relativePath);
       loadDirectory(currentDir);
+      void refreshGitStatus();
     } catch (err) {
       pushToast('error', 'Failed to save file', err instanceof Error ? err.message : undefined);
     } finally {
@@ -125,6 +191,7 @@ export function FilesPage() {
       setNewItemDialog(null);
       setNewItemName('');
       loadDirectory(currentDir);
+      void refreshGitStatus();
     } catch (err) {
       pushToast('error', 'Creation failed', err instanceof Error ? err.message : undefined);
     }
@@ -168,7 +235,7 @@ export function FilesPage() {
       </div>
 
       {/* Breadcrumbs */}
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-xl glass-card px-3.5 py-2.5">
         <div className="flex items-center gap-1.5 font-mono text-[12px] overflow-x-auto">
           <button
             type="button"
@@ -195,7 +262,22 @@ export function FilesPage() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {gitStatus?.available && gitStatus.branch && (
+          {gitStatus?.available && gitStatus.status ? (
+            <>
+              <GitBranchSwitcher
+                repoPath={gitStatus.status.repoPath || '.'}
+                currentBranch={gitStatus.status.branch}
+                ahead={gitStatus.status.ahead}
+                behind={gitStatus.status.behind}
+                align="right"
+                onSwitched={() => {
+                  void refreshGitStatus();
+                  void loadDirectory(currentDir);
+                }}
+              />
+              <GitStatusBadges status={gitStatus.status} showBranch={false} />
+            </>
+          ) : gitStatus?.available && gitStatus.branch ? (
             <span
               title={`${gitStatus.changes.length} uncommitted change(s)`}
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border-subtle bg-elevated/60 font-mono text-[11px] text-secondary"
@@ -206,7 +288,7 @@ export function FilesPage() {
                 <span className="text-warning">{gitStatus.changes.length}</span>
               )}
             </span>
-          )}
+          ) : null}
           <Button
             size="xs"
             variant="ghost"
@@ -221,7 +303,10 @@ export function FilesPage() {
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => loadDirectory(currentDir)}
+            onClick={() => {
+              void loadDirectory(currentDir);
+              void refreshGitStatus();
+            }}
             icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
             Refresh
@@ -229,12 +314,22 @@ export function FilesPage() {
         </div>
       </div>
 
-      {/* Split Explorer & Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+      {/* File Explorer (full width until a file is clicked) */}
+      {(() => {
+        const previewOpen = Boolean(selectedFile || loadingFile);
+        return (
+      <div className={previewOpen ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch' : ''}>
         {/* Directory List */}
-        <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface overflow-hidden flex flex-col max-h-[620px]">
+        <div
+          className={`${
+            previewOpen ? 'lg:col-span-5 max-h-[620px]' : 'max-h-[70vh]'
+          } rounded-xl glass-card overflow-hidden flex flex-col`}
+        >
           <div className="px-3.5 py-2.5 border-b border-border-subtle bg-elevated/40 flex items-center justify-between text-[12px] font-medium text-secondary">
-            <span>Entries ({entries.length})</span>
+            <span>
+              Entries ({entries.length})
+              {!previewOpen && <span className="text-muted font-normal"> · Click a file to open</span>}
+            </span>
             {currentDir !== '.' && (
               <button
                 type="button"
@@ -259,6 +354,7 @@ export function FilesPage() {
             ) : (
               entries.map((entry) => {
                 const isSelected = selectedFile?.relativePath === entry.relativePath;
+                const info = getEntryGitInfo(entry);
                 return (
                   <button
                     key={entry.relativePath}
@@ -278,8 +374,57 @@ export function FilesPage() {
                         {entry.name}
                       </span>
                     </span>
-                    <span className="text-[11px] font-mono tabular-nums text-muted shrink-0">
-                      {entry.isDir ? 'dir' : formatBytes(entry.size)}
+                    <span className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                      {info?.file ? (
+                        <>
+                          {info.file.conflicted && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300">
+                              C
+                            </span>
+                          )}
+                          {info.file.staged && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300">
+                              S
+                            </span>
+                          )}
+                          {info.file.unstaged && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/25 text-amber-700 dark:text-amber-300">
+                              M
+                            </span>
+                          )}
+                          {info.file.untracked && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/25 text-sky-700 dark:text-sky-300">
+                              U
+                            </span>
+                          )}
+                        </>
+                      ) : info ? (
+                        <>
+                          {info.dirConflicted > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 tabular-nums">
+                              {info.dirConflicted}C
+                            </span>
+                          )}
+                          {info.dirStaged > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              {info.dirStaged}S
+                            </span>
+                          )}
+                          {info.dirModified > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/25 text-amber-700 dark:text-amber-300 tabular-nums">
+                              {info.dirModified}M
+                            </span>
+                          )}
+                          {info.dirUntracked > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/12 border border-sky-500/25 text-sky-700 dark:text-sky-300 tabular-nums">
+                              {info.dirUntracked}U
+                            </span>
+                          )}
+                        </>
+                      ) : null}
+                      <span className="text-[11px] tabular-nums text-muted ml-1">
+                        {entry.isDir ? 'dir' : formatBytes(entry.size)}
+                      </span>
                     </span>
                   </button>
                 );
@@ -288,21 +433,14 @@ export function FilesPage() {
           </div>
         </div>
 
-        {/* File Preview / Editor */}
-        <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface overflow-hidden flex flex-col max-h-[620px]">
+        {/* File Preview / Editor (only mounts when a file is clicked) */}
+        {previewOpen && (
+        <div className="lg:col-span-7 rounded-xl glass-card overflow-hidden flex flex-col max-h-[620px]">
           {loadingFile ? (
             <div className="p-4 flex-1">
               <PanelSkeleton lines={9} heightClass="h-full min-h-[320px]" />
             </div>
-          ) : !selectedFile ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
-              <FileIcon className="w-6 h-6 text-muted mb-2.5" />
-              <div className="text-[14px] font-medium text-primary">Select a file to inspect</div>
-              <div className="text-[13px] text-secondary mt-1">
-                Preview text files, edit configs, or open in external editor ({settings.integrations.externalEditorCommand}).
-              </div>
-            </div>
-          ) : (
+          ) : selectedFile ? (
             <>
               <div className="px-4 py-2.5 border-b border-border-subtle bg-elevated/40 flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -387,6 +525,18 @@ export function FilesPage() {
                         Edit
                       </Button>
                     ))}
+                  <button
+                    type="button"
+                    aria-label="Close file preview"
+                    title="Close file"
+                    onClick={() => {
+                      setSelectedFile(null);
+                      setEditing(false);
+                    }}
+                    className="apple-btn apple-btn-ghost p-1.5 rounded-lg text-muted hover:text-primary cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
 
@@ -417,9 +567,12 @@ export function FilesPage() {
                 </pre>
               )}
             </>
-          )}
+          ) : null}
         </div>
+        )}
       </div>
+        );
+      })()}
 
       <Dialog
         open={Boolean(newItemDialog)}

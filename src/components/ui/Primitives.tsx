@@ -83,8 +83,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
       <input
         ref={ref}
         id={inputId}
-        className={`h-9 w-full rounded-lg bg-elevated border px-3 text-[13px] text-primary placeholder:text-muted transition-colors focus:outline-none focus:border-accent ${
-          error ? 'border-error' : 'border-border-subtle hover:border-border-strong'
+        className={`h-9 w-full rounded-lg glass-input px-3 text-[13px] text-primary placeholder:text-muted focus:outline-none ${
+          error ? 'border-error' : 'hover:border-border-strong'
         } ${mono ? 'font-mono' : ''} ${className}`}
         {...props}
       />
@@ -252,7 +252,7 @@ export function Select({
               alignRight ? 'right-0' : 'left-0'
             } ${
               openUp ? 'bottom-full mb-1.5 origin-bottom' : 'top-full mt-1.5 origin-top'
-            } rounded-2xl p-1.5 z-50 max-h-72 overflow-y-auto min-w-full w-max max-w-[280px] space-y-0.5`}
+            } rounded-2xl p-1.5 z-[80] max-h-72 overflow-y-auto min-w-full w-max max-w-[280px] space-y-0.5`}
           >
             {options.map((opt, idx) => {
               const selected = opt.value === value;
@@ -330,20 +330,13 @@ export function Switch({ checked, onChange, disabled = false, label, ariaLabel }
       type="button"
       role="switch"
       aria-checked={checked}
+      data-checked={checked}
       aria-label={ariaLabel || label || 'Toggle switch'}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`apple-btn relative inline-flex h-[24px] w-11 shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 cursor-pointer ${
-        checked
-          ? 'bg-[var(--accent-fill)] border-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
-          : 'bg-[var(--switch-off-bg)] border-[var(--switch-off-border)]'
-      }`}
+      className="apple-switch disabled:opacity-50 cursor-pointer"
     >
-      <span
-        className={`pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_4px_rgba(15,23,42,0.28)] transition-transform duration-150 ${
-          checked ? 'translate-x-[22px]' : 'translate-x-[2px]'
-        }`}
-      />
+      <span className="apple-switch-thumb" />
     </button>
   );
 }
@@ -434,7 +427,7 @@ export function Tooltip({ content, children }: { content: string; children: Reac
       {open && (
         <div
           role="tooltip"
-          className="liquid-glass-panel apple-popover-zoom origin-bottom absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-3 py-1 rounded-full border text-[12px] text-primary whitespace-nowrap z-50 pointer-events-none"
+          className="glass-popover apple-popover-zoom origin-bottom absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-3 py-1 rounded-full text-[12px] text-primary whitespace-nowrap z-50 pointer-events-none"
         >
           {content}
         </div>
@@ -483,7 +476,7 @@ export function EmptyState({
   secondaryAction?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center text-center rounded-xl border border-border-subtle bg-surface px-6 py-14">
+    <div className="flex flex-col items-center justify-center text-center rounded-xl glass-card px-6 py-14">
       <div className="w-12 h-12 rounded-2xl bg-elevated border border-border-subtle flex items-center justify-center text-secondary mb-4">
         {icon}
       </div>
@@ -518,7 +511,11 @@ export function StatCardsSkeleton({
   return (
     <div aria-busy="true" aria-label="Loading summary metrics" className={`grid gap-3.5 ${columnsClassName}`}>
       {Array.from({ length: count }).map((_, idx) => (
-        <div key={idx} className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <div
+          key={idx}
+          style={{ animationDelay: `${idx * 55}ms` }}
+          className="rounded-xl glass-card p-4 space-y-3 apple-skeleton-enter"
+        >
           <div className="flex items-center justify-between gap-2">
             <Skeleton className="h-3 w-20" />
             <Skeleton className="h-4 w-4 rounded-md" />
@@ -542,7 +539,11 @@ export function ListRowsSkeleton({
   return (
     <div aria-busy="true" aria-label="Loading list" className="divide-y divide-border-subtle">
       {Array.from({ length: rows }).map((_, idx) => (
-        <div key={idx} className={`flex items-center justify-between gap-3 ${compact ? 'py-2' : 'py-3'}`}>
+        <div
+          key={idx}
+          style={{ animationDelay: `${idx * 45}ms` }}
+          className={`flex items-center justify-between gap-3 apple-skeleton-enter ${compact ? 'py-2' : 'py-3'}`}
+        >
           <div className="min-w-0 flex-1 space-y-1.5">
             <Skeleton className={`h-3.5 ${widths[idx % widths.length]}`} />
             <Skeleton className="h-2.5 w-2/5" />
@@ -566,7 +567,7 @@ export function PanelSkeleton({
     <div
       aria-busy="true"
       aria-label="Loading panel"
-      className={`rounded-xl border border-border-subtle bg-surface p-4 flex flex-col justify-between gap-3 ${heightClass}`}
+      className={`rounded-xl glass-card p-4 flex flex-col justify-between gap-3 apple-skeleton-enter ${heightClass}`}
     >
       <div className="flex items-center justify-between gap-3">
         <Skeleton className="h-4 w-36" />

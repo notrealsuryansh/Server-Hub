@@ -119,7 +119,7 @@ export function SplashScreen({ ready, statusText, version }: SplashScreenProps) 
     >
       <div className="relative z-10 flex flex-col items-center gap-6 px-6">
         {/* ServerHub Emblem */}
-        <div className="flex items-center justify-center w-[72px] h-[72px] rounded-[20px] bg-surface border border-border-subtle shadow-[0_8px_24px_rgba(15,23,42,0.08)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.45)]">
+        <div className="flex items-center justify-center w-[72px] h-[72px] rounded-[20px] glass-card shadow-[0_8px_24px_rgba(15,23,42,0.08)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.45)]">
           <ServerHubMark />
         </div>
 

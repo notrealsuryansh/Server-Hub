@@ -147,7 +147,7 @@ export function DoctorPage() {
         <StatCardsSkeleton count={5} columnsClassName="grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5" />
       ) : (
         <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="text-[12px] text-secondary">Health Score</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-primary mt-1">
               {report ? `${report.score}%` : '—'}
@@ -156,28 +156,28 @@ export function DoctorPage() {
               {report ? `Scanned ${new Date(report.scannedAt).toLocaleTimeString()}` : 'Scanning...'}
             </div>
           </div>
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="text-[12px] text-secondary">Critical Issues</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-error mt-1">
               {report?.summary.critical ?? 0}
             </div>
             <div className="text-[11px] text-muted mt-0.5">Blocking failures</div>
           </div>
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="text-[12px] text-secondary">Warnings</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-warning mt-1">
               {report?.summary.warning ?? 0}
             </div>
             <div className="text-[11px] text-muted mt-0.5">Deps, env, or ports</div>
           </div>
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="text-[12px] text-secondary">Healthy Checks</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-success mt-1">
               {report?.summary.ok ?? 0}
             </div>
             <div className="text-[11px] text-muted mt-0.5">Verified ready</div>
           </div>
-          <div className="rounded-xl border border-border-subtle bg-surface p-4 col-span-2 lg:col-span-1">
+          <div className="rounded-xl glass-card p-4 col-span-2 lg:col-span-1">
             <div className="text-[12px] text-secondary">Open Incidents</div>
             <div className="text-[24px] font-semibold font-mono tabular-nums text-primary mt-1">
               {unresolvedCount}
@@ -221,7 +221,7 @@ export function DoctorPage() {
           </div>
 
           {scanning && !report ? (
-            <div className="rounded-xl border border-border-subtle bg-surface px-4 py-2">
+            <div className="rounded-xl glass-card px-4 py-2">
               <ListRowsSkeleton rows={6} />
             </div>
           ) : filteredChecks.length === 0 ? (
@@ -235,7 +235,7 @@ export function DoctorPage() {
               {filteredChecks.map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-xl border border-border-subtle bg-surface px-4 py-3.5 flex flex-wrap items-start justify-between gap-4"
+                  className="rounded-xl glass-card px-4 py-3.5 flex flex-wrap items-start justify-between gap-4"
                 >
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <span className="mt-0.5 shrink-0">
@@ -299,7 +299,7 @@ export function DoctorPage() {
                 return (
                   <div
                     key={inc.id}
-                    className="rounded-xl border border-border-subtle bg-surface overflow-hidden"
+                    className="rounded-xl glass-card overflow-hidden"
                   >
                     <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
                       <button

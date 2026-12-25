@@ -22,6 +22,7 @@ import type {
   ServerGroup,
   ServerPartitionsConfig,
   ServerRepoLink,
+  SshConnectionLog,
   StorageStats,
   WebhookEvent,
 } from '../src/shared/types';
@@ -102,6 +103,7 @@ export class LocalStore {
     this.configurePragmas(this.db);
     this.initSchema();
     this.ensureServersPartitionsColumn();
+    this.ensureRemotesAgentColumns();
     this.writeConfigSnapshot();
   }
 
@@ -250,7 +252,26 @@ export class LocalStore {
         latency_ms INTEGER,
         last_checked_at TEXT,
         tags_json TEXT NOT NULL,
-        notes TEXT NOT NULL
+        notes TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'ssh',
+        agent_url TEXT NOT NULL DEFAULT '',
+        agent_token TEXT NOT NULL DEFAULT '',
+        agent_version TEXT,
+        agent_rss_bytes INTEGER,
+        agent_runtime TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS ssh_connection_logs (
+        id TEXT PRIMARY KEY,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        key_path TEXT NOT NULL,
+        status TEXT NOT NULL,
+        auth_method TEXT NOT NULL,
+        latency_ms INTEGER,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS env_vars (
@@ -496,6 +517,28 @@ export class LocalStore {
     }
   }
 
+  private ensureRemotesAgentColumns() {
+    try {
+      const cols = this.db.prepare('PRAGMA table_info(remotes)').all() as Array<{ name: string }>;
+      const names = new Set(cols.map((c) => c.name));
+      const migrations: Array<[string, string]> = [
+        ['mode', "ALTER TABLE remotes ADD COLUMN mode TEXT NOT NULL DEFAULT 'ssh'"],
+        ['agent_url', "ALTER TABLE remotes ADD COLUMN agent_url TEXT NOT NULL DEFAULT ''"],
+        ['agent_token', "ALTER TABLE remotes ADD COLUMN agent_token TEXT NOT NULL DEFAULT ''"],
+        ['agent_version', 'ALTER TABLE remotes ADD COLUMN agent_version TEXT'],
+        ['agent_rss_bytes', 'ALTER TABLE remotes ADD COLUMN agent_rss_bytes INTEGER'],
+        ['agent_runtime', 'ALTER TABLE remotes ADD COLUMN agent_runtime TEXT'],
+      ];
+      for (const [col, sql] of migrations) {
+        if (!names.has(col)) {
+          this.db.exec(sql);
+        }
+      }
+    } catch (err) {
+      console.warn('[ServerHub Store] Failed to migrate remotes agent columns:', err);
+    }
+  }
+
   listServerConfigs(): Omit<
     ManagedServer,
     'status' | 'pid' | 'startedAt' | 'cpuPercent' | 'ramMb' | 'uptimeSeconds' | 'restartCount' | 'lastExitCode'
@@ -686,6 +729,12 @@ export class LocalStore {
       last_checked_at: string | null;
       tags_json: string;
       notes: string;
+      mode?: string;
+      agent_url?: string;
+      agent_token?: string;
+      agent_version?: string | null;
+      agent_rss_bytes?: number | null;
+      agent_runtime?: string | null;
     }>;
     return rows.map((r) => ({
       id: r.id,
@@ -700,14 +749,36 @@ export class LocalStore {
       lastCheckedAt: r.last_checked_at,
       tags: JSON.parse(r.tags_json || '[]'),
       notes: r.notes,
+      mode: r.mode === 'agent' ? 'agent' : 'ssh',
+      agentUrl: r.agent_url || '',
+      hasAgentToken: Boolean(r.agent_token && r.agent_token.trim().length > 0),
+      agentVersion: r.agent_version ?? null,
+      agentRssBytes: r.agent_rss_bytes ?? null,
+      agentRuntime: r.agent_runtime ?? null,
     }));
   }
 
+  getRemoteAgentToken(id: string): string {
+    const row = this.db.prepare('SELECT agent_token FROM remotes WHERE id = ?').get(id) as
+      | { agent_token?: string }
+      | undefined;
+    return row?.agent_token || '';
+  }
+
   upsertRemote(remote: RemoteServer) {
+    const existingToken = this.getRemoteAgentToken(remote.id);
+    const nextToken =
+      typeof remote.agentToken === 'string' && remote.agentToken.trim().length > 0
+        ? remote.agentToken.trim()
+        : existingToken;
+
     this.db
       .prepare(
-        `INSERT INTO remotes (id, name, host, port, username, key_path, os_label, status, latency_ms, last_checked_at, tags_json, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO remotes (
+           id, name, host, port, username, key_path, os_label, status, latency_ms, last_checked_at,
+           tags_json, notes, mode, agent_url, agent_token, agent_version, agent_rss_bytes, agent_runtime
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            host = excluded.host,
@@ -719,7 +790,13 @@ export class LocalStore {
            latency_ms = excluded.latency_ms,
            last_checked_at = excluded.last_checked_at,
            tags_json = excluded.tags_json,
-           notes = excluded.notes`
+           notes = excluded.notes,
+           mode = excluded.mode,
+           agent_url = excluded.agent_url,
+           agent_token = excluded.agent_token,
+           agent_version = excluded.agent_version,
+           agent_rss_bytes = excluded.agent_rss_bytes,
+           agent_runtime = excluded.agent_runtime`
       )
       .run(
         remote.id,
@@ -733,12 +810,78 @@ export class LocalStore {
         remote.latencyMs,
         remote.lastCheckedAt,
         JSON.stringify(remote.tags),
-        remote.notes
+        remote.notes,
+        remote.mode === 'agent' ? 'agent' : 'ssh',
+        remote.agentUrl || '',
+        nextToken,
+        remote.agentVersion ?? null,
+        remote.agentRssBytes ?? null,
+        remote.agentRuntime ?? null
       );
   }
 
   deleteRemote(id: string) {
     this.db.prepare('DELETE FROM remotes WHERE id = ?').run(id);
+  }
+
+  listSshConnectionLogs(limit = 50): SshConnectionLog[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db
+      .prepare('SELECT * FROM ssh_connection_logs ORDER BY created_at DESC LIMIT ?')
+      .all(safeLimit) as Array<{
+      id: string;
+      host: string;
+      port: number;
+      username: string;
+      key_path: string;
+      status: SshConnectionLog['status'];
+      auth_method: SshConnectionLog['authMethod'];
+      latency_ms: number | null;
+      message: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      host: r.host,
+      port: r.port,
+      username: r.username,
+      keyPath: r.key_path,
+      status: r.status,
+      authMethod: r.auth_method,
+      latencyMs: r.latency_ms,
+      message: r.message,
+      createdAt: r.created_at,
+    }));
+  }
+
+  addSshConnectionLog(entry: SshConnectionLog) {
+    this.db
+      .prepare(
+        `INSERT INTO ssh_connection_logs (id, host, port, username, key_path, status, auth_method, latency_ms, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.id,
+        entry.host,
+        entry.port,
+        entry.username,
+        entry.keyPath,
+        entry.status,
+        entry.authMethod,
+        entry.latencyMs,
+        entry.message.slice(0, 400),
+        entry.createdAt
+      );
+    this.db
+      .prepare(
+        `DELETE FROM ssh_connection_logs
+         WHERE id NOT IN (SELECT id FROM ssh_connection_logs ORDER BY created_at DESC LIMIT 200)`
+      )
+      .run();
+  }
+
+  clearSshConnectionLogs() {
+    this.db.prepare('DELETE FROM ssh_connection_logs').run();
   }
 
   listEnvVars(scope?: string): EnvVariable[] {

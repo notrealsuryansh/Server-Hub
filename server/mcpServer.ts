@@ -30,7 +30,13 @@ import {
 } from './fileService';
 import { orderServersByDependencies, type ProcessManager } from './processManager';
 import { batchSaveServers, discoverWorkspaceConfigs } from './importDiscovery';
-import { probeRemoteTcp, validateRemoteHost } from './remoteService';
+import {
+  fetchAgentHealth,
+  fetchAgentSnapshot,
+  probeRemoteTcp,
+  validateAgentUrl,
+  validateRemoteHost,
+} from './remoteService';
 import { detectInstalledRuntimes } from './runtimeDetector';
 import type { LocalStore } from './store';
 import { killOsProcess, listActivePorts, listOsProcesses } from './systemMetrics';
@@ -726,13 +732,17 @@ const TOOLS: InternalTool[] = [
     name: 'add_and_probe_remote',
     category: 'Remotes & Env',
     permission: 'manageRemotesAndEnv',
-    description: 'Save a remote SSH host profile and immediately test TCP port reachability.',
+    description:
+      'Save a remote server profile (mode: "agent" for live CPU/RAM/disk/process/port telemetry or "ssh" for TCP ping) and immediately probe it.',
     inputSchema: {
       type: 'object',
-      required: ['name', 'host'],
+      required: ['name'],
       properties: {
         name: { type: 'string' },
-        host: { type: 'string' },
+        mode: { type: 'string', enum: ['ssh', 'agent'], default: 'ssh' },
+        agentUrl: { type: 'string', description: 'Required when mode="agent", e.g. http://192.168.1.50:9109' },
+        agentToken: { type: 'string', description: 'Required Bearer token when mode="agent"' },
+        host: { type: 'string', description: 'Required when mode="ssh"' },
         port: { type: 'number', default: 22 },
         username: { type: 'string', default: 'ubuntu' },
         keyPath: { type: 'string', default: '~/.ssh/id_ed25519' },
@@ -742,11 +752,74 @@ const TOOLS: InternalTool[] = [
     },
     handler: async (args, deps) => {
       const name = String(args.name || '').trim();
+      if (!name) throw new Error('name is required');
+      const mode = args.mode === 'agent' ? 'agent' : 'ssh';
+      const settings = deps.store.getSettings();
+
+      if (mode === 'agent') {
+        const rawUrl = String(args.agentUrl || '').trim();
+        const urlCheck = validateAgentUrl(rawUrl);
+        if (!urlCheck.ok || !urlCheck.url || !urlCheck.normalized) {
+          throw new Error(urlCheck.error || 'Valid agentUrl is required');
+        }
+        const token = String(args.agentToken || '').trim();
+        if (!token) throw new Error('agentToken is required when mode="agent"');
+        const parsed = urlCheck.url;
+        const derivedHost = parsed.hostname.replace(/^\[|\]$/g, '');
+        const derivedPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+        const health = await fetchAgentHealth(urlCheck.normalized, settings.remoteAccess.timeoutMs);
+        let status: RemoteServer['status'] = health.status;
+        let latencyMs = health.latencyMs;
+        let osLabel = String(args.osLabel || health.os || 'Linux').trim();
+        let agentVersion = health.version ?? null;
+        let agentRssBytes = health.rssBytes ?? null;
+        let agentRuntime = health.runtime ?? null;
+        let probeError = health.error;
+
+        if (health.status === 'online') {
+          const snap = await fetchAgentSnapshot(urlCheck.normalized, token, settings.remoteAccess.timeoutMs);
+          if (snap.ok && snap.snapshot) {
+            osLabel = snap.snapshot.os || osLabel;
+            agentVersion = snap.snapshot.agent?.version || agentVersion;
+            agentRssBytes = snap.snapshot.agent?.rssBytes ?? agentRssBytes;
+            agentRuntime = snap.snapshot.agent?.runtime || agentRuntime;
+            latencyMs = snap.latencyMs ?? latencyMs;
+            probeError = undefined;
+          } else {
+            probeError = snap.error;
+            if (snap.statusCode === 401 || snap.statusCode === 403) status = 'offline';
+          }
+        }
+
+        const remote: RemoteServer = {
+          id: crypto.randomUUID(),
+          name,
+          host: derivedHost,
+          port: derivedPort,
+          username: 'agent',
+          keyPath: '',
+          osLabel,
+          status,
+          latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+          tags: [],
+          notes: String(args.notes || ''),
+          mode: 'agent',
+          agentUrl: urlCheck.normalized,
+          agentToken: token,
+          agentVersion,
+          agentRssBytes,
+          agentRuntime,
+        };
+        deps.store.upsertRemote(remote);
+        const safeRemote = deps.store.listRemotes().find((r) => r.id === remote.id);
+        return { remote: safeRemote, probeError };
+      }
+
       const host = String(args.host || '').trim();
       const port = Number(args.port) || 22;
       const valid = validateRemoteHost(host, port);
-      if (!name || !valid.ok) throw new Error(!name ? 'name is required' : valid.error);
-      const settings = deps.store.getSettings();
+      if (!valid.ok) throw new Error(valid.error);
       const probe = await probeRemoteTcp(host, port, settings.remoteAccess.timeoutMs);
       const remote: RemoteServer = {
         id: crypto.randomUUID(),
@@ -761,6 +834,8 @@ const TOOLS: InternalTool[] = [
         lastCheckedAt: new Date().toISOString(),
         tags: [],
         notes: String(args.notes || ''),
+        mode: 'ssh',
+        agentUrl: '',
       };
       deps.store.upsertRemote(remote);
       return { remote, probeError: probe.error };
@@ -770,7 +845,7 @@ const TOOLS: InternalTool[] = [
     name: 'probe_remote',
     category: 'Remotes & Env',
     permission: 'manageRemotesAndEnv',
-    description: 'Probe TCP connectivity and latency for an existing remote server ID.',
+    description: 'Probe connectivity and latency for an existing remote server ID (supports both SSH TCP ping and Agent snapshot check).',
     inputSchema: {
       type: 'object',
       required: ['remoteId'],
@@ -779,7 +854,26 @@ const TOOLS: InternalTool[] = [
     handler: async (args, deps) => {
       const remote = deps.store.listRemotes().find((r) => r.id === String(args.remoteId || ''));
       if (!remote) throw new Error('Remote server not found');
-      const probe = await probeRemoteTcp(remote.host, remote.port, deps.store.getSettings().remoteAccess.timeoutMs);
+      const timeoutMs = deps.store.getSettings().remoteAccess.timeoutMs;
+      if (remote.mode === 'agent' && remote.agentUrl) {
+        const token = deps.store.getRemoteAgentToken(remote.id);
+        const snap = await fetchAgentSnapshot(remote.agentUrl, token, timeoutMs);
+        const updated: RemoteServer = {
+          ...remote,
+          status: snap.ok ? 'online' : 'offline',
+          latencyMs: snap.latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+          osLabel: snap.snapshot?.os || remote.osLabel,
+          agentVersion: snap.snapshot?.agent?.version || remote.agentVersion,
+          agentRssBytes: snap.snapshot?.agent?.rssBytes ?? remote.agentRssBytes,
+          agentRuntime: snap.snapshot?.agent?.runtime || remote.agentRuntime,
+        };
+        deps.store.upsertRemote(updated);
+        const safeRemote = deps.store.listRemotes().find((r) => r.id === remote.id) || updated;
+        return { remote: safeRemote, probeError: snap.error, agentRssBytes: safeRemote.agentRssBytes };
+      }
+
+      const probe = await probeRemoteTcp(remote.host, remote.port, timeoutMs);
       const updated: RemoteServer = {
         ...remote,
         status: probe.status,
@@ -788,6 +882,53 @@ const TOOLS: InternalTool[] = [
       };
       deps.store.upsertRemote(updated);
       return { remote: updated, probeError: probe.error };
+    },
+  },
+  {
+    name: 'get_remote_snapshot',
+    category: 'Remotes & Env',
+    permission: 'readTelemetry',
+    description:
+      'Fetch live CPU, RAM, swap, disk, network, processes, listening ports, and agent RAM footprint from a connected Lightweight Agent remote server.',
+    inputSchema: {
+      type: 'object',
+      required: ['remoteId'],
+      properties: {
+        remoteId: { type: 'string', description: 'Remote server ID from list_remotes' },
+      },
+    },
+    handler: async (args, deps) => {
+      const remote = deps.store.listRemotes().find((r) => r.id === String(args.remoteId || ''));
+      if (!remote) throw new Error('Remote server not found');
+      if (remote.mode !== 'agent' || !remote.agentUrl) {
+        throw new Error('Remote server is SSH-only. Add or connect a Lightweight Agent node to fetch live snapshots.');
+      }
+      const token = deps.store.getRemoteAgentToken(remote.id);
+      const timeoutMs = Math.max(deps.store.getSettings().remoteAccess.timeoutMs, 4500);
+      const result = await fetchAgentSnapshot(remote.agentUrl, token, timeoutMs);
+      if (!result.ok || !result.snapshot) {
+        deps.store.upsertRemote({
+          ...remote,
+          status: 'offline',
+          latencyMs: result.latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+        });
+        throw new Error(result.error || 'Unable to fetch telemetry from remote agent.');
+      }
+      deps.store.upsertRemote({
+        ...remote,
+        status: 'online',
+        latencyMs: result.latencyMs,
+        lastCheckedAt: new Date().toISOString(),
+        osLabel: result.snapshot.os || remote.osLabel,
+        agentVersion: result.snapshot.agent?.version || remote.agentVersion,
+        agentRssBytes: result.snapshot.agent?.rssBytes ?? remote.agentRssBytes,
+        agentRuntime: result.snapshot.agent?.runtime || remote.agentRuntime,
+      });
+      return {
+        remote: deps.store.listRemotes().find((r) => r.id === remote.id),
+        snapshot: result.snapshot,
+      };
     },
   },
   {

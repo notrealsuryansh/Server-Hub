@@ -285,6 +285,8 @@ export interface FileEntry {
   extension: string;
 }
 
+export type RemoteServerMode = 'ssh' | 'agent';
+
 export interface RemoteServer {
   id: string;
   name: string;
@@ -298,6 +300,98 @@ export interface RemoteServer {
   lastCheckedAt: string | null;
   tags: string[];
   notes: string;
+  mode?: RemoteServerMode;
+  agentUrl?: string;
+  hasAgentToken?: boolean;
+  agentToken?: string;
+  agentVersion?: string | null;
+  agentRssBytes?: number | null;
+  agentRuntime?: string | null;
+}
+
+export interface RemoteAgentTargetInfo {
+  id: 'linux-x64' | 'python' | 'c-source';
+  label: string;
+  filename: string;
+  sizeBytes: number;
+  ramEstimate: string;
+  platform: string;
+  downloadPath: string;
+}
+
+export interface RemoteAgentMeta {
+  version: string;
+  defaultPort: number;
+  targets: RemoteAgentTargetInfo[];
+}
+
+export interface RemoteAgentProcess {
+  pid: number;
+  name: string;
+  state: string;
+  user: string;
+  rssBytes: number;
+  cpuPercent: number;
+}
+
+export interface RemoteAgentPort {
+  port: number;
+  address: string;
+  protocol: string;
+  pid: number;
+  process: string;
+}
+
+export interface RemoteAgentSnapshot {
+  collectedAt: string;
+  hostname: string;
+  os: string;
+  kernel: string;
+  arch: string;
+  uptimeSec: number;
+  loadAvg: [number, number, number];
+  cpu: { cores: number; usagePercent: number };
+  memory: { totalBytes: number; usedBytes: number; availableBytes: number; usagePercent: number };
+  swap: { totalBytes: number; usedBytes: number; usagePercent: number };
+  disk: { path: string; totalBytes: number; usedBytes: number; availableBytes: number; usagePercent: number };
+  network: { rxBytes: number; txBytes: number };
+  agent: {
+    version: string;
+    runtime: string;
+    rssBytes: number;
+    pid: number;
+    port: number;
+    os: string;
+    arch: string;
+  };
+  processes: RemoteAgentProcess[];
+  ports: RemoteAgentPort[];
+  latencyMs?: number | null;
+}
+
+export interface SshConnectionLog {
+  id: string;
+  host: string;
+  port: number;
+  username: string;
+  keyPath: string;
+  status: 'verified' | 'connected' | 'failed';
+  authMethod: 'key' | 'agent' | 'tcp-only';
+  latencyMs: number | null;
+  message: string;
+  createdAt: string;
+}
+
+export interface SshVerifyResult {
+  ok: boolean;
+  reachable: boolean;
+  authenticated: boolean;
+  authMethod: 'key' | 'agent' | 'tcp-only';
+  latencyMs: number | null;
+  keyStatus: 'found' | 'missing' | 'not-provided' | 'blocked';
+  banner?: string;
+  error?: string;
+  log: SshConnectionLog;
 }
 
 export interface EnvVariable {

@@ -392,9 +392,9 @@ export function SettingsPage() {
         </Button>
       </div>
 
-      <div className="flex flex-col lg:flex-row gap-6 items-start">
-        {/* Secondary Settings Navigation (216px) */}
-        <aside className="w-full lg:w-[216px] shrink-0 rounded-2xl border border-border-subtle liquid-glass-panel p-2">
+      <div className="rounded-2xl glass-card flex flex-col lg:flex-row items-stretch overflow-hidden w-full">
+        {/* Secondary Settings Navigation (seamlessly integrated) */}
+        <aside className="w-full lg:w-[228px] shrink-0 p-2.5 border-b lg:border-b-0 lg:border-r border-border-subtle bg-elevated/25">
           <nav aria-label="Settings Categories" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-0.5">
             {CATEGORIES.map((cat) => {
               const Icon = cat.icon;
@@ -418,8 +418,8 @@ export function SettingsPage() {
           </nav>
         </aside>
 
-        {/* Main Settings Workspace (800-1000px) */}
-        <div className="flex-1 w-full max-w-[920px] rounded-2xl border border-border-subtle bg-surface p-4 sm:p-6 md:p-7">
+        {/* Main Settings Workspace (full width, zero right/bottom dead gap) */}
+        <div className="flex-1 min-w-0 p-4 sm:p-6 md:p-7">
           {category === 'general' && (
             <div>
               <h2 className="section-title">General</h2>
@@ -787,7 +787,7 @@ export function SettingsPage() {
                     <span>{settings.appearance.zoomPercent || 100}%</span>
                   </div>
                 </div>
-                <div className="rounded-lg border border-border-subtle bg-surface p-3.5 flex items-center justify-between gap-4">
+                <div className="rounded-lg glass-card p-3.5 flex items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="text-[14px] font-medium text-primary">Example Server Process</div>
                     <div className="flex flex-wrap items-center gap-3 text-[12px] font-mono text-secondary">

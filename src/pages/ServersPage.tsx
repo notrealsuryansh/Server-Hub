@@ -43,7 +43,13 @@ import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
 import { useServerHub } from '../context/ServerHubContext';
 import { DockerPanel } from '../components/servers/DockerPanel';
 import { PartitionsOverviewPanel } from '../components/servers/PartitionsOverviewPanel';
+import { ServerTerminalPanel } from '../components/servers/ServerTerminalPanel';
+import { GitStatusBadges } from '../components/servers/GitStatusBadges';
+import { GitBranchSwitcher } from '../components/servers/GitBranchSwitcher';
+import { AnsiOutput } from '../components/terminal/AnsiOutput';
+import { useServerGitStatuses } from '../hooks/useServerGitStatuses';
 import { ServerFormDialog } from '../components/modals/ServerModals';
+import { QuickSshModal } from '../components/modals/QuickSshModal';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { ContextMenu, ResizableSplit } from '../components/ui/DialogAndMenu';
 import {
@@ -79,18 +85,26 @@ export function ServersPage() {
     updateServer,
     deleteServer,
     refreshAll,
+    serverCardTarget,
+    clearServerCardTarget,
+    navigateToLogs,
   } = useServerHub();
   const { pushToast } = useToast();
+  const { statusByServerId: gitStatusByServer, refresh: refreshGitStatuses } = useServerGitStatuses(
+    servers,
+    settings.integrations.gitIntegration
+  );
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'stopped' | 'issue'>('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [runtimeFilter, setRuntimeFilter] = useState('all');
   const [pageSection, setPageSection] = useState<'processes' | 'partitions' | 'docker'>('processes');
-  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>('grid');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'overview' | 'partitions' | 'repo' | 'env' | 'logs'>('overview');
+  const [inspectorTab, setInspectorTab] = useState<'overview' | 'terminal' | 'logs' | 'partitions' | 'env' | 'repo'>('overview');
   const [editingServer, setEditingServer] = useState<ManagedServer | null>(null);
+  const [quickSshOpen, setQuickSshOpen] = useState(false);
   const [partitionBusy, setPartitionBusy] = useState(false);
   const [logCommitFilter, setLogCommitFilter] = useState<string>('all');
   const [repoLoading, setRepoLoading] = useState(false);
@@ -143,6 +157,14 @@ export function ServersPage() {
       setRepoLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!serverCardTarget) return;
+    setPageSection('processes');
+    setSelectedId(serverCardTarget.serverId);
+    if (serverCardTarget.tab) setInspectorTab(serverCardTarget.tab);
+    clearServerCardTarget();
+  }, [clearServerCardTarget, serverCardTarget]);
 
   useEffect(() => {
     setLogCommitFilter('all');
@@ -324,6 +346,9 @@ export function ServersPage() {
             <div className="font-medium text-primary truncate">{s.name}</div>
             <div className="text-[11px] font-mono text-muted truncate max-w-[260px]">{s.cwd}</div>
             {renderPartitionBadges(s)}
+            {gitStatusByServer[s.id] && (
+              <GitStatusBadges status={gitStatusByServer[s.id]} className="mt-1" />
+            )}
           </div>
         </div>
       ),
@@ -590,56 +615,86 @@ export function ServersPage() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {filtered.map((s) => (
-            <div
-              key={s.id}
-              className={`rounded-xl border p-4 bg-surface transition-colors ${
-                selectedId === s.id
-                  ? 'border-accent'
-                  : 'border-border-subtle hover:border-border-strong'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setSelectedId(s.id)}
-                className="w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {filtered.map((s) => {
+            const groupName = s.groupId ? groups.find((g) => g.id === s.groupId)?.name : null;
+            return (
+              <div
+                key={s.id}
+                className={`rounded-xl glass-card server-card-spring p-4 flex flex-col justify-between ${
+                  selectedId === s.id
+                    ? 'border-accent ring-1 ring-accent/25'
+                    : 'border-border-subtle hover:border-border-strong'
+                }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <RuntimeIcon runtime={s.runtime} />
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-primary truncate">{s.name}</div>
-                      <div className="text-[12px] text-secondary">{RUNTIME_LABELS[s.runtime]}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(s.id);
+                    setInspectorTab('overview');
+                  }}
+                  className="w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="server-card-icon inline-flex shrink-0">
+                        <RuntimeIcon runtime={s.runtime} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-semibold text-primary truncate">{s.name}</div>
+                        <div className="text-[12px] text-secondary truncate">
+                          {RUNTIME_LABELS[s.runtime]}
+                          {groupName ? ` · ${groupName}` : ''}
+                        </div>
+                      </div>
                     </div>
+                    <StatusIndicator status={s.status} />
                   </div>
-                  <StatusIndicator status={s.status} />
-                </div>
 
-                <div className="mt-3 text-[12px] font-mono text-muted truncate">{s.command}</div>
-                {renderPartitionBadges(s)}
-              </button>
-
-              <div className="mt-4 pt-3 border-t border-border-subtle flex items-center justify-between text-[12px]">
-                <div className="flex items-center gap-3 font-mono tabular-nums text-secondary">
-                  <span>Port {s.port || '—'}</span>
-                  <span>CPU {s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : '—'}</span>
-                  <span>RAM {s.status === 'running' ? formatMb(s.ramMb) : '—'}</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {s.status === 'running' ? (
-                    <Button size="xs" variant="secondary" onClick={() => stopServer(s.id)}>
-                      Stop
-                    </Button>
-                  ) : (
-                    <Button size="xs" variant="primary" onClick={() => startServer(s.id)}>
-                      Start
-                    </Button>
+                  <div className="mt-3 text-[12px] font-mono text-primary/90 truncate">{s.command}</div>
+                  <div className="mt-0.5 text-[11px] font-mono text-muted truncate">{s.cwd}</div>
+                  {renderPartitionBadges(s)}
+                  {gitStatusByServer[s.id] && (
+                    <GitStatusBadges status={gitStatusByServer[s.id]} className="mt-1.5" />
                   )}
+                </button>
+
+                <div className="mt-4 pt-3 border-t border-border-subtle flex items-center justify-between gap-2 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-secondary min-w-0">
+                    <span>:{s.port || '—'}</span>
+                    <span>{s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : 'CPU —'}</span>
+                    <span>
+                      {s.status === 'running'
+                        ? `${formatMb(s.ramMb)}`
+                        : `${s.ramLimitMb || 1024} MB cap`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title="Open terminal for this server"
+                      onClick={() => {
+                        setSelectedId(s.id);
+                        setInspectorTab('terminal');
+                      }}
+                    >
+                      <TerminalIcon className="w-3.5 h-3.5" />
+                    </Button>
+                    {s.status === 'running' ? (
+                      <Button size="xs" variant="secondary" onClick={() => stopServer(s.id)}>
+                        Stop
+                      </Button>
+                    ) : (
+                      <Button size="xs" variant="primary" onClick={() => startServer(s.id)}>
+                        Start
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -649,17 +704,20 @@ export function ServersPage() {
     <div
       role="region"
       aria-label="Server inspector"
-      className="rounded-xl border border-border-subtle bg-surface flex flex-col h-full overflow-hidden"
+      className="rounded-xl glass-card flex flex-col h-full overflow-hidden"
     >
       <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-border-subtle">
         <div className="flex items-center gap-2.5 min-w-0">
           <RuntimeIcon runtime={selectedServer.runtime} />
           <div className="min-w-0">
             <h2 className="text-[15px] font-semibold text-primary truncate">{selectedServer.name}</h2>
-            <div className="flex items-center gap-2 mt-0.5">
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
               <StatusIndicator status={selectedServer.status} />
               <span className="text-[12px] text-muted">· {RUNTIME_LABELS[selectedServer.runtime]}</span>
             </div>
+            {gitStatusByServer[selectedServer.id] && (
+              <GitStatusBadges status={gitStatusByServer[selectedServer.id]} className="mt-1.5" />
+            )}
           </div>
         </div>
         <button
@@ -672,16 +730,17 @@ export function ServersPage() {
         </button>
       </div>
 
-      <div className="px-4">
+      <div className="px-4 overflow-x-auto">
         <Tabs
           activeId={inspectorTab}
           onChange={(id) => setInspectorTab(id as typeof inspectorTab)}
           tabs={[
             { id: 'overview', label: 'Overview' },
-            { id: 'partitions', label: 'Partitions' },
-            { id: 'repo', label: 'Repository' },
-            { id: 'env', label: 'Env', count: selectedEnvs.length },
+            { id: 'terminal', label: 'Terminal' },
             { id: 'logs', label: 'Logs', count: selectedLogs.length },
+            { id: 'partitions', label: 'Partitions' },
+            { id: 'env', label: 'Env', count: selectedEnvs.length },
+            { id: 'repo', label: 'Repo' },
           ]}
         />
       </div>
@@ -748,7 +807,7 @@ export function ServersPage() {
                 size="sm"
                 variant="ghost"
                 icon={<TerminalIcon className="w-3.5 h-3.5" />}
-                onClick={() => setRoute('terminal')}
+                onClick={() => setInspectorTab('terminal')}
               >
                 Terminal
               </Button>
@@ -782,11 +841,19 @@ export function ServersPage() {
                 <button
                   type="button"
                   onClick={() => setRoute('files')}
-                  className="inline-flex items-center gap-1.5 font-mono text-[12px] text-primary hover:text-accent cursor-pointer"
+                  className="inline-flex items-center gap-1.5 font-mono text-[12px] text-primary hover:text-accent cursor-pointer truncate max-w-[230px]"
                 >
-                  <FolderOpen className="w-3.5 h-3.5 text-muted" />
-                  <span>{selectedServer.cwd}</span>
+                  <FolderOpen className="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span className="truncate">{selectedServer.cwd}</span>
                 </button>
+              </div>
+              <div className="flex items-center justify-between px-3 py-2.5">
+                <span className="text-secondary">Group</span>
+                <span className="text-primary text-[12.5px]">
+                  {selectedServer.groupId
+                    ? groups.find((g) => g.id === selectedServer.groupId)?.name || 'Assigned'
+                    : 'None'}
+                </span>
               </div>
               <div className="flex items-center justify-between px-3 py-2.5">
                 <span className="text-secondary">Port</span>
@@ -804,8 +871,8 @@ export function ServersPage() {
                 <span className="text-secondary">CPU / RAM</span>
                 <span className="font-mono tabular-nums text-primary">
                   {selectedServer.status === 'running'
-                    ? `${selectedServer.cpuPercent.toFixed(1)}% · ${formatMb(selectedServer.ramMb)}`
-                    : '—'}
+                    ? `${selectedServer.cpuPercent.toFixed(1)}% · ${formatMb(selectedServer.ramMb)} / ${selectedServer.ramLimitMb || 1024} MB`
+                    : `Limit ${selectedServer.ramLimitMb || 1024} MB`}
                 </span>
               </div>
               <div className="flex items-center justify-between px-3 py-2.5">
@@ -817,6 +884,12 @@ export function ServersPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between px-3 py-2.5">
+                <span className="text-secondary">Restarts / Last Exit</span>
+                <span className="font-mono tabular-nums text-primary">
+                  {selectedServer.restartCount || 0} · {selectedServer.lastExitCode !== null && selectedServer.lastExitCode !== undefined ? `code ${selectedServer.lastExitCode}` : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-3 py-2.5">
                 <span className="text-secondary">Auto-restart</span>
                 <Switch
                   checked={selectedServer.autoRestart}
@@ -825,7 +898,60 @@ export function ServersPage() {
                 />
               </div>
             </div>
+
+            {/* Headless & Direct CLI Commands */}
+            <div className="rounded-lg border border-border-subtle bg-elevated/35 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-primary">Headless CLI & Quick Run</span>
+                <span className="text-[11px] text-muted">MCP + Telegram alerts stay active</span>
+              </div>
+              <div className="space-y-1.5 font-mono text-[11px]">
+                {[
+                  {
+                    label: 'Run headless (auto-start all)',
+                    cmd: 'npm run headless:all',
+                  },
+                  {
+                    label: 'Run headless (compiled ~143 MB RAM)',
+                    cmd: 'npm run headless:prod',
+                  },
+                  {
+                    label: 'Run this server directly',
+                    cmd: selectedServer.cwd && selectedServer.cwd !== '.'
+                      ? `cd ${selectedServer.cwd} && ${selectedServer.command}`
+                      : selectedServer.command,
+                  },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => copyText(item.cmd, item.label)}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-border-subtle bg-app hover:border-border-strong text-left cursor-pointer transition-colors"
+                    title={`Copy: ${item.cmd}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10.5px] font-sans text-muted">{item.label}</div>
+                      <div className="text-primary truncate mt-0.5">{item.cmd}</div>
+                    </div>
+                    <Copy className="w-3.5 h-3.5 text-muted shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
           </>
+        )}
+
+        {inspectorTab === 'terminal' && (
+          <div className="space-y-2.5">
+            <div className="text-[12px] text-secondary">
+              Interactive shell scoped to <span className="font-mono text-primary">{selectedServer.cwd}</span>.
+            </div>
+            <ServerTerminalPanel
+              server={selectedServer}
+              fontSize={settings.terminal.fontSize || 13}
+              onOpenFullTerminal={() => setRoute('terminal')}
+            />
+          </div>
         )}
 
         {inspectorTab === 'partitions' && (() => {
@@ -1025,19 +1151,23 @@ export function ServersPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-elevated border border-border-subtle font-mono text-primary">
-                      <GitBranch className="w-3 h-3 text-accent" />
-                      {repoData.head.branch || 'HEAD'}
-                    </span>
+                    <GitBranchSwitcher
+                      repoPath={repoData.head.repoPath}
+                      currentBranch={repoData.status?.branch || repoData.head.branch || 'HEAD'}
+                      ahead={repoData.status?.ahead || 0}
+                      behind={repoData.status?.behind || 0}
+                      onSwitched={() => {
+                        void loadRepoLink(selectedServer.id);
+                        void refreshGitStatuses();
+                      }}
+                    />
                     {repoData.head.shortHash && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-elevated border border-border-subtle font-mono text-secondary">
                         <GitCommitHorizontal className="w-3 h-3 text-muted" />
                         {repoData.head.shortHash}
                       </span>
                     )}
-                    <span className="font-mono text-muted">
-                      {repoData.status ? `${repoData.status.changes.length} changed` : 'clean'}
-                    </span>
+                    <GitStatusBadges status={repoData.status} showBranch={false} />
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1185,7 +1315,19 @@ export function ServersPage() {
         )}
 
         {inspectorTab === 'logs' && (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] text-secondary">
+                Live stdout & stderr ({filteredSelectedLogs.length})
+              </span>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => navigateToLogs({ source: 'servers', search: selectedServer.name })}
+              >
+                Open Full Logs
+              </Button>
+            </div>
             {logCommitOptions.length > 0 && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] text-secondary">Filter by commit</span>
@@ -1203,32 +1345,34 @@ export function ServersPage() {
             )}
             {filteredSelectedLogs.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border-subtle p-6 text-center text-[13px] text-muted">
-                No logs recorded for this server yet.
+                No logs recorded for this server yet. Start the server to stream output live.
               </div>
             ) : (
-              <div className="rounded-lg border border-border-subtle bg-app p-2.5 font-mono text-[12px] space-y-1 max-h-80 overflow-y-auto">
+              <div className="rounded-lg border border-border-subtle bg-[#0c0d12] text-[#e4e4e7] p-2.5 font-mono text-[12px] space-y-1 max-h-96 overflow-y-auto">
                 {filteredSelectedLogs.map((l) => (
                   <div key={l.id} className="flex gap-2">
-                    <span className="text-muted shrink-0">
+                    <span className="text-[#71717a] shrink-0">
                       {formatTimestamp(l.timestamp, settings.logs.timestampFormat)}
                     </span>
                     {l.commitHash && (
-                      <span className="text-[11px] px-1 rounded bg-elevated text-secondary shrink-0">
+                      <span className="text-[11px] px-1 rounded bg-white/10 text-[#d4d4d8] shrink-0">
                         {l.commitHash}
                       </span>
                     )}
                     <span
                       className={
                         l.level === 'ERROR'
-                          ? 'text-error'
+                          ? 'text-rose-400 shrink-0'
                           : l.level === 'WARN'
-                          ? 'text-warning'
-                          : 'text-accent'
+                          ? 'text-amber-400 shrink-0'
+                          : 'text-sky-400 shrink-0'
                       }
                     >
                       {l.level}
                     </span>
-                    <span className="text-primary break-all">{l.message}</span>
+                    <span className="break-all">
+                      <AnsiOutput text={l.message} />
+                    </span>
                   </div>
                 ))}
               </div>
@@ -1248,7 +1392,14 @@ export function ServersPage() {
             Configure, launch, and inspect local server runtimes and live process telemetry.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            variant="outline"
+            icon={<TerminalIcon className="w-4 h-4" />}
+            onClick={() => setQuickSshOpen(true)}
+          >
+            Quick SSH
+          </Button>
           <Button
             variant="outline"
             icon={<Upload className="w-4 h-4" />}
@@ -1298,7 +1449,7 @@ export function ServersPage() {
       ) : pageSection === 'partitions' ? (
         <PartitionsOverviewPanel />
       ) : selectedServer ? (
-        <ResizableSplit left={mainContent} right={inspector} initialRightWidth={375} />
+        <ResizableSplit left={mainContent} right={inspector} initialRightWidth={450} />
       ) : (
         mainContent
       )}
@@ -1307,6 +1458,10 @@ export function ServersPage() {
         open={Boolean(editingServer)}
         onClose={() => setEditingServer(null)}
         editing={editingServer}
+      />
+      <QuickSshModal
+        open={quickSshOpen}
+        onClose={() => setQuickSshOpen(false)}
       />
     </div>
   );

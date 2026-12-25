@@ -240,7 +240,7 @@ export function GroupsPage() {
                   key={g.id}
                   type="button"
                   onClick={() => setSelectedGroupId(g.id)}
-                  className={`w-full text-left rounded-xl border p-4 bg-surface transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2 ${
+                  className={`w-full text-left rounded-xl glass-card p-4 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2 ${
                     selected ? 'border-accent' : 'border-border-subtle hover:border-border-strong'
                   }`}
                 >
@@ -269,7 +269,7 @@ export function GroupsPage() {
 
           {/* Group Detail */}
           {activeGroup && (
-            <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface p-5 space-y-5">
+            <div className="lg:col-span-7 rounded-xl glass-card p-5 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-[18px] font-semibold text-primary">{activeGroup.name}</h2>

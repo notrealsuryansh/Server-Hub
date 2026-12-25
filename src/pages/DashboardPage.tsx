@@ -12,6 +12,7 @@ import {
   ScrollText,
   Server,
   Square,
+  Terminal,
   Upload,
 } from 'lucide-react';
 import { formatDuration, formatMb, formatTimestamp } from '../lib/format';
@@ -26,6 +27,8 @@ import {
   StatusIndicator,
 } from '../components/ui/Primitives';
 import { RuntimeIcon } from '../components/ui/RuntimeIcon';
+import { GitStatusBadges } from '../components/servers/GitStatusBadges';
+import { useServerGitStatuses } from '../hooks/useServerGitStatuses';
 import type { ManagedServer } from '../shared/types';
 
 export function DashboardPage() {
@@ -34,11 +37,13 @@ export function DashboardPage() {
     metrics,
     metricsHistory,
     servers,
+    groups,
     alerts,
     activities,
     logs,
     settings,
     setRoute,
+    openServerCard,
     setAddServerModalOpen,
     setImportConfigModalOpen,
     startServer,
@@ -49,6 +54,10 @@ export function DashboardPage() {
     openUpdateWizard,
     dismissUpdateBanner,
   } = useServerHub();
+  const { statusByServerId: gitStatusByServer } = useServerGitStatuses(
+    servers,
+    settings.integrations.gitIntegration
+  );
 
   const runningCount = servers.filter((s) => s.status === 'running').length;
   const stoppedCount = servers.filter((s) => s.status === 'stopped').length;
@@ -212,7 +221,7 @@ export function DashboardPage() {
         <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 xl:grid-cols-4" />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Host CPU</span>
               <Cpu className="w-5 h-5 text-accent" />
@@ -229,7 +238,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Host Memory</span>
               <MemoryStick className="w-5 h-5 text-sky-600 dark:text-sky-400" />
@@ -244,7 +253,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Disk & Uptime</span>
               <HardDrive className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -259,7 +268,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Managed Servers</span>
               <Server className="w-4 h-4 text-secondary" />
@@ -297,7 +306,7 @@ export function DashboardPage() {
           />
         </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4 flex flex-col">
+        <div className="rounded-xl glass-card p-4 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <h2 className="section-title">Recent Activity</h2>
             <Button size="xs" variant="ghost" onClick={() => setRoute('alerts')}>
@@ -377,17 +386,101 @@ export function DashboardPage() {
             }
           />
         ) : (
-          <DataTable
-            data={servers}
-            columns={serverColumns}
-            rowKey={(s) => s.id}
-            onRowClick={() => setRoute('servers')}
-          />
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {servers.map((s) => {
+              const groupName = s.groupId ? groups.find((g) => g.id === s.groupId)?.name : null;
+              const p = s.partitions;
+              return (
+                <div
+                  key={s.id}
+                  className="rounded-xl glass-card server-card-spring hover:border-border-strong p-4 flex flex-col justify-between"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openServerCard(s.id, 'overview')}
+                    className="w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="server-card-icon inline-flex shrink-0">
+                          <RuntimeIcon runtime={s.runtime} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-semibold text-primary truncate">{s.name}</div>
+                          <div className="text-[12px] text-secondary truncate">
+                            {s.cwd}
+                            {groupName ? ` · ${groupName}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <StatusIndicator status={s.status} />
+                    </div>
+
+                    <div className="mt-3 text-[12px] font-mono text-primary/90 truncate">{s.command}</div>
+
+                    {gitStatusByServer[s.id] && (
+                      <GitStatusBadges status={gitStatusByServer[s.id]} className="mt-2" />
+                    )}
+
+                    {(p?.redis?.enabled || p?.database?.enabled || p?.qdrant?.enabled) && (
+                      <div className="flex flex-wrap items-center gap-1 mt-2">
+                        {p.redis?.enabled && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/12 border border-rose-500/25 font-mono text-[10px] text-rose-700 dark:text-rose-300">
+                            Redis db{p.redis.dbIndex}
+                          </span>
+                        )}
+                        {p.database?.enabled && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-500/12 border border-blue-500/25 font-mono text-[10px] text-blue-700 dark:text-blue-300">
+                            {p.database.engine}
+                          </span>
+                        )}
+                        {p.qdrant?.enabled && (
+                          <span className="px-1.5 py-0.5 rounded bg-pink-500/12 border border-pink-500/25 font-mono text-[10px] text-pink-700 dark:text-pink-300">
+                            Qdrant
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </button>
+
+                  <div className="mt-4 pt-3 border-t border-border-subtle flex items-center justify-between gap-2 text-[12px]">
+                    <div className="flex items-center gap-2.5 font-mono tabular-nums text-secondary min-w-0">
+                      <span>:{s.port || '—'}</span>
+                      <span>{s.status === 'running' ? `${s.cpuPercent.toFixed(1)}%` : 'CPU —'}</span>
+                      <span>{s.status === 'running' ? formatMb(s.ramMb) : 'RAM —'}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        title="Open terminal"
+                        onClick={() => openServerCard(s.id, 'terminal')}
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                      </Button>
+                      {s.status === 'running' ? (
+                        <Button size="xs" variant="ghost" onClick={() => stopServer(s.id)} title="Stop">
+                          <Square className="w-3.5 h-3.5 text-error" />
+                        </Button>
+                      ) : (
+                        <Button size="xs" variant="ghost" onClick={() => startServer(s.id)} title="Start">
+                          <Play className="w-3.5 h-3.5 text-success" />
+                        </Button>
+                      )}
+                      <Button size="xs" variant="ghost" onClick={() => restartServer(s.id)} title="Restart">
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </section>
 
       {/* Live Log Tail */}
-      <section className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+      <section className="rounded-xl glass-card overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border-subtle">
           <div className="flex items-center gap-2">
             <ScrollText className="w-4 h-4 text-secondary" />

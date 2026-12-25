@@ -547,7 +547,7 @@ export function LogsPage() {
 
   useEffect(() => {
     if (autoScroll && !paused && containerRef.current) {
-      containerRef.current.scrollTop = containerRef.current.scrollHeight;
+      containerRef.current.scrollTo({ top: containerRef.current.scrollHeight, behavior: 'auto' });
       setIsAtBottom(true);
     }
   }, [autoScroll, filtered.length, paused, lineWrap]);
@@ -581,7 +581,7 @@ export function LogsPage() {
 
   const jumpToLatest = () => {
     if (!containerRef.current) return;
-    containerRef.current.scrollTop = containerRef.current.scrollHeight;
+    containerRef.current.scrollTo({ top: containerRef.current.scrollHeight, behavior: 'smooth' });
     setIsAtBottom(true);
   };
 
@@ -1160,7 +1160,7 @@ export function LogsPage() {
           );
         })()
       ) : (
-        <div className="relative flex-1 min-h-0 rounded-xl border border-border-subtle bg-surface flex flex-col overflow-hidden">
+        <div className="relative flex-1 min-h-0 rounded-xl glass-card flex flex-col overflow-hidden">
           <div
             ref={containerRef}
             onScroll={(e) => {

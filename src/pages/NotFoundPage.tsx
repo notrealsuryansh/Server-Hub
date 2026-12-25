@@ -60,7 +60,7 @@ export function NotFoundPage({ path }: { path: string }) {
   return (
     <div className="min-h-full w-full flex flex-col items-center justify-center px-6 py-12">
       <div className="w-full max-w-xl flex flex-col items-center text-center gap-6">
-        <div className="flex items-center justify-center w-16 h-16 rounded-2xl bg-surface border border-border-subtle">
+        <div className="flex items-center justify-center w-16 h-16 rounded-2xl glass-card">
           <Compass className="w-8 h-8 text-[var(--accent-text)]" />
         </div>
 
@@ -119,7 +119,7 @@ export function NotFoundPage({ path }: { path: string }) {
                   key={dest.id}
                   type="button"
                   onClick={() => setRoute(dest.id)}
-                  className="group flex items-start gap-3 p-3 rounded-xl bg-surface border border-border-subtle hover:border-[var(--accent)]/45 hover:bg-hover transition-colors cursor-pointer"
+                  className="group flex items-start gap-3 p-3 rounded-xl glass-card hover:border-[var(--accent)]/45 hover:bg-hover transition-colors cursor-pointer"
                 >
                   <span className="w-9 h-9 rounded-lg bg-elevated border border-border-subtle flex items-center justify-center text-secondary group-hover:text-[var(--accent-text)] group-hover:border-[var(--accent)]/35 shrink-0 transition-colors">
                     <Icon className="w-[18px] h-[18px]" />

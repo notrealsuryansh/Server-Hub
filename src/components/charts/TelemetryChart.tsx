@@ -144,7 +144,7 @@ export const TelemetryChart = React.memo(function TelemetryChart({
   );
 
   return (
-    <div className="rounded-xl border border-border-subtle bg-surface p-4 flex flex-col gap-3">
+    <div className="rounded-xl glass-card p-4 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-[14px] font-semibold text-primary">{title}</h3>

@@ -26,6 +26,7 @@ import type {
 } from '../shared/types';
 import { api } from '../lib/api';
 import { apiUrl } from '../lib/apiBase';
+import { detectClientArch, detectClientOs } from '../lib/format';
 import {
   checkForAppUpdate,
   installAppUpdate,
@@ -57,6 +58,13 @@ export interface LogsNavigationPreset {
   preset?: 'oom' | 'errors-warns' | 'all';
 }
 
+export type ServerInspectorTab = 'overview' | 'terminal' | 'logs' | 'partitions' | 'env' | 'repo';
+
+export interface ServerCardTarget {
+  serverId: string;
+  tab?: ServerInspectorTab;
+}
+
 interface ServerHubContextValue {
   route: RouteId;
   notFoundPath: string | null;
@@ -64,6 +72,12 @@ interface ServerHubContextValue {
   logsPreset: LogsNavigationPreset | null;
   navigateToLogs: (preset?: LogsNavigationPreset) => void;
   clearLogsPreset: () => void;
+  serverCardTarget: ServerCardTarget | null;
+  openServerCard: (serverId: string, tab?: ServerInspectorTab) => void;
+  clearServerCardTarget: () => void;
+  terminalTargetSessionId: string | null;
+  openTerminalSession: (sessionId: string) => void;
+  clearTerminalTargetSession: () => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   commandPaletteOpen: boolean;
@@ -475,6 +489,35 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     setLogsPreset(null);
   }, []);
 
+  const [serverCardTarget, setServerCardTarget] = useState<ServerCardTarget | null>(null);
+
+  const openServerCard = useCallback(
+    (serverId: string, tab?: ServerInspectorTab) => {
+      setSelectedControlServerId(serverId);
+      setServerCardTarget({ serverId, tab });
+      setRoute('servers');
+    },
+    [setRoute]
+  );
+
+  const clearServerCardTarget = useCallback(() => {
+    setServerCardTarget(null);
+  }, []);
+
+  const [terminalTargetSessionId, setTerminalTargetSessionId] = useState<string | null>(null);
+
+  const openTerminalSession = useCallback(
+    (sessionId: string) => {
+      setTerminalTargetSessionId(sessionId);
+      setRoute('terminal');
+    },
+    [setRoute]
+  );
+
+  const clearTerminalTargetSession = useCallback(() => {
+    setTerminalTargetSessionId(null);
+  }, []);
+
   // Ensure packaged desktop/file:// launches with an empty route settle on a valid hash route
   // while preserving unknown hashes or pathnames so the 404 page renders accurately.
   useEffect(() => {
@@ -660,11 +703,23 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
   const loadReleaseAssets = useCallback(async (): Promise<ReleaseAssetsResponse | null> => {
     setLoadingReleaseAssets(true);
     try {
-      const data = await api.listReleaseAssets();
+      const target = isTauriRuntime()
+        ? undefined
+        : { platform: detectClientOs(), arch: detectClientArch() };
+      const data = await api.listReleaseAssets(target);
       setReleaseAssets(data);
       setSelectedAssetName((prev) => {
-        if (prev && data.assets.some((a) => a.name === prev)) return prev;
-        return data.recommendedAssetName || data.assets.find((a) => a.kind === 'installer')?.name || data.assets[0]?.name || null;
+        const isValidPrev =
+          prev &&
+          !prev.toLowerCase().startsWith('linuxdeploy') &&
+          data.assets.some((a) => a.name === prev);
+        if (isValidPrev) return prev;
+        return (
+          data.recommendedAssetName ||
+          data.assets.find((a) => a.kind === 'installer')?.name ||
+          data.assets[0]?.name ||
+          null
+        );
       });
       return data;
     } catch {
@@ -945,6 +1000,7 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
         const entry = JSON.parse((ev as MessageEvent).data) as LogEntry;
         startTransition(() => {
           setLogs((prev) => {
+            if (prev.some((l) => l.id === entry.id)) return prev;
             const next = [...prev, entry];
             const max = maxLogBufferRef.current || 2000;
             return next.length > max ? next.slice(next.length - max) : next;
@@ -1304,7 +1360,8 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
     const res = await api.probeRemote(id);
     setRemotes(res.remotes);
     if (res.remote.status === 'online') {
-      pushToast('success', `${res.remote.name} reachable`, `TCP latency ${res.remote.latencyMs} ms`);
+      const label = res.remote.mode === 'agent' ? 'Agent connected' : 'TCP reachable';
+      pushToast('success', `${res.remote.name} — ${label}`, `Latency ${res.remote.latencyMs ?? '—'} ms`);
     } else {
       pushToast('warning', `${res.remote.name} unreachable`, res.error || 'Connection failed');
     }
@@ -1406,6 +1463,12 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       logsPreset,
       navigateToLogs,
       clearLogsPreset,
+      serverCardTarget,
+      openServerCard,
+      clearServerCardTarget,
+      terminalTargetSessionId,
+      openTerminalSession,
+      clearTerminalTargetSession,
       detectedRuntimes,
       selectedControlServerId,
       setSelectedControlServerId,
@@ -1480,6 +1543,12 @@ export function ServerHubProvider({ children }: { children: React.ReactNode }) {
       logsPreset,
       navigateToLogs,
       clearLogsPreset,
+      serverCardTarget,
+      openServerCard,
+      clearServerCardTarget,
+      terminalTargetSessionId,
+      openTerminalSession,
+      clearTerminalTargetSession,
       sidebarCollapsed,
       commandPaletteOpen,
       commandPaletteQuery,

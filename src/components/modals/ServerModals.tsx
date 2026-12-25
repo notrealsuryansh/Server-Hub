@@ -82,6 +82,48 @@ function createEmptyDraft(idx: number, defaultCwd = '.', defaultAutoRestart = tr
   };
 }
 
+const QUICK_SERVER_TEMPLATES: Array<{
+  id: string;
+  label: string;
+  name: string;
+  runtime: ServerRuntime;
+  command: string;
+  needsPort: boolean;
+}> = [
+  {
+    id: 'node-http',
+    label: 'Node HTTP',
+    name: 'Node HTTP Server',
+    runtime: 'node',
+    command: 'node -e "const h=require(\'http\'),p=process.env.PORT||4000;h.createServer((_,r)=>r.end(\'ServerHub Node OK\')).listen(p,()=>console.log(\'Listening on http://localhost:\'+p))"',
+    needsPort: true,
+  },
+  {
+    id: 'vite',
+    label: 'Vite Dev',
+    name: 'Vite Dev Server',
+    runtime: 'node',
+    command: 'npm run dev',
+    needsPort: true,
+  },
+  {
+    id: 'python-http',
+    label: 'Python HTTP',
+    name: 'Python Static Server',
+    runtime: 'python',
+    command: 'python3 -m http.server 8080',
+    needsPort: true,
+  },
+  {
+    id: 'heartbeat',
+    label: 'Test Heartbeat',
+    name: 'Heartbeat Worker',
+    runtime: 'node',
+    command: 'node -e "setInterval(() => console.log(\'heartbeat\', new Date().toISOString()), 2500)"',
+    needsPort: false,
+  },
+];
+
 export function ServerFormDialog({
   open,
   onClose,
@@ -91,13 +133,14 @@ export function ServerFormDialog({
   onClose: () => void;
   editing?: ManagedServer | null;
 }) {
-  const { servers, groups, settings, detectedRuntimes, saveServer } = useServerHub();
+  const { servers, groups, settings, detectedRuntimes, saveServer, startServer, openServerCard } = useServerHub();
   const { pushToast } = useToast();
 
   const [name, setName] = useState('');
   const [runtime, setRuntime] = useState<ServerRuntime>('node');
   const [command, setCommand] = useState('');
   const [cwd, setCwd] = useState('.');
+  const [workspaceDirs, setWorkspaceDirs] = useState<string[]>(['.']);
   const [port, setPort] = useState('');
   const [groupId, setGroupId] = useState('');
   const [ramLimitMb, setRamLimitMb] = useState('1024');
@@ -124,7 +167,7 @@ export function ServerFormDialog({
     } else {
       setName('');
       setRuntime('node');
-      setCommand('node -e "setInterval(() => console.log(\'heartbeat\', new Date().toISOString()), 2500)"');
+      setCommand('node -e "const h=require(\'http\'),p=process.env.PORT||4000;h.createServer((_,r)=>r.end(\'ServerHub Node OK\')).listen(p,()=>console.log(\'Listening on http://localhost:\'+p))"');
       setCwd(settings.general.defaultProjectsPath || '.');
       setPort('');
       setGroupId('');
@@ -133,25 +176,67 @@ export function ServerFormDialog({
       setPartitions({});
       setShowPartitions(false);
     }
+    let cancelled = false;
+    void api
+      .listFiles('.')
+      .then((res) => {
+        if (cancelled) return;
+        const dirs = res.entries
+          .filter((e) => e.isDir)
+          .map((e) => e.relativePath)
+          .slice(0, 24);
+        setWorkspaceDirs(['.', ...dirs]);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceDirs(['.']);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [editing, open, settings]);
 
-  const handleAssignFreePort = () => {
+  const computeFreePort = () => {
     const used = new Set<number>([3000]);
     for (const s of servers) {
       if (editing && s.id === editing.id) continue;
       if (s.port) used.add(s.port);
     }
-    const free = pickNextFreePort(used, 4000);
+    return pickNextFreePort(used, 4000);
+  };
+
+  const handleAssignFreePort = () => {
+    const free = computeFreePort();
     setPort(String(free));
     pushToast('info', `Assigned free port ${free}`);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const applyQuickTemplate = (tpl: (typeof QUICK_SERVER_TEMPLATES)[number]) => {
+    setName(tpl.name);
+    setRuntime(tpl.runtime);
+    setCommand(tpl.command);
+    if (tpl.needsPort && !port.trim()) {
+      const free = computeFreePort();
+      setPort(String(free));
+      if (tpl.id === 'python-http') {
+        setCommand(`python3 -m http.server ${free}`);
+      }
+    }
+    setError('');
+  };
+
+  const submitServer = async (startImmediately: boolean) => {
+    if (!name.trim()) {
+      setError('Server name is required.');
+      return;
+    }
+    if (!command.trim()) {
+      setError('Launch command is required.');
+      return;
+    }
     setError('');
     setSubmitting(true);
     try {
-      await saveServer({
+      const saved = await saveServer({
         id: editing?.id,
         name: name.trim(),
         runtime,
@@ -163,13 +248,25 @@ export function ServerFormDialog({
         autoRestart,
         partitions,
       });
-      pushToast('success', editing ? 'Server updated' : 'Server configured', name.trim());
+      if (startImmediately && saved?.id) {
+        await startServer(saved.id);
+        pushToast('success', 'Server created & started', saved.name);
+        if (!editing) openServerCard(saved.id, 'logs');
+      } else {
+        pushToast('success', editing ? 'Server updated' : 'Server configured', name.trim());
+        if (!editing && saved?.id) openServerCard(saved.id, 'overview');
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save server');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitServer(false);
   };
 
   return (
@@ -184,8 +281,21 @@ export function ServerFormDialog({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" loading={submitting} onClick={handleSubmit}>
-            {editing ? 'Save Changes' : 'Create Server'}
+          {!editing && (
+            <Button
+              variant="outline"
+              loading={submitting}
+              onClick={() => void submitServer(false)}
+            >
+              Save Only
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            loading={submitting}
+            onClick={() => void submitServer(!editing)}
+          >
+            {editing ? 'Save Changes' : 'Create & Start'}
           </Button>
         </>
       }
@@ -194,6 +304,23 @@ export function ServerFormDialog({
         {error && (
           <div className="rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-[13px] text-error">
             {error}
+          </div>
+        )}
+        {!editing && (
+          <div className="space-y-1.5">
+            <div className="text-[12px] font-medium text-secondary">Quick presets</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUICK_SERVER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => applyQuickTemplate(tpl)}
+                  className="apple-btn apple-btn-outline h-7 px-2.5 rounded-lg text-[12px] text-primary cursor-pointer"
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -232,21 +359,43 @@ export function ServerFormDialog({
         <Input
           label="Launch Command"
           mono
-          placeholder="node server.js or python3 -m http.server 8080"
+          placeholder="npm run dev, node server.js, or python3 -m http.server 8080"
           value={command}
           onChange={(e) => setCommand(e.target.value)}
-          hint="Executed directly without shell interpolation; working directory is relative to workspace."
+          hint="Supports npm, npx, Windows .cmd shims, and shell operators (&&, |). Logs stream live immediately."
           required
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <Input
-            label="Working Directory"
-            mono
-            placeholder="."
-            value={cwd}
-            onChange={(e) => setCwd(e.target.value)}
-          />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-medium text-primary">Working Directory</span>
+              {workspaceDirs.length > 1 && (
+                <select
+                  aria-label="Pick workspace folder"
+                  value={workspaceDirs.includes(cwd) ? cwd : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setCwd(e.target.value);
+                  }}
+                  className="max-w-[100px] text-[11px] font-mono text-accent bg-transparent cursor-pointer focus:outline-none"
+                >
+                  <option value="">Browse…</option>
+                  {workspaceDirs.map((dir) => (
+                    <option key={dir} value={dir}>
+                      {dir}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <Input
+              aria-label="Working Directory"
+              mono
+              placeholder="."
+              value={cwd}
+              onChange={(e) => setCwd(e.target.value)}
+            />
+          </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[13px] font-medium text-primary">Port</span>
@@ -1058,7 +1207,7 @@ export function ImportConfigDialog({ open, onClose }: { open: boolean; onClose: 
                   {discoveredFiles.map((f) => (
                     <div
                       key={f.relativePath}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-2"
+                      className="flex items-center justify-between gap-2 rounded-lg glass-card px-3 py-2"
                     >
                       <div className="min-w-0">
                         <div className="font-mono text-[12px] text-primary truncate">{f.relativePath}</div>

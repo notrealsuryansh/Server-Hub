@@ -106,7 +106,7 @@ export function DockerPanel() {
 
   if (loading && !overview) {
     return (
-      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+      <div className="rounded-xl glass-card p-5 space-y-3">
         <Skeleton className="h-5 w-48" />
         <Skeleton className="h-12 w-full" />
         <Skeleton className="h-12 w-full" />
@@ -117,7 +117,7 @@ export function DockerPanel() {
   return (
     <div className="space-y-5">
       {/* Daemon Status Banner */}
-      <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-xl glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-elevated border border-border-subtle flex items-center justify-center text-[var(--accent-text)] shrink-0">
             <Box className="w-4 h-4" />
@@ -185,7 +185,7 @@ export function DockerPanel() {
                 {overview.stacks.map((stack) => (
                   <div
                     key={`${stack.project}-${stack.composeFile || ''}`}
-                    className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3"
+                    className="rounded-xl glass-card p-4 space-y-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -257,7 +257,7 @@ export function DockerPanel() {
                 description="Create a container or run a Docker Compose stack to monitor and control containers from ServerHub."
               />
             ) : (
-              <div className="rounded-xl border border-border-subtle bg-surface overflow-x-auto">
+              <div className="rounded-xl glass-card overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-border-subtle text-[12px] text-secondary">
@@ -388,7 +388,7 @@ export function DockerPanel() {
               <h2 className="text-[15px] font-semibold text-primary">
                 Images ({overview.images.length})
               </h2>
-              <div className="rounded-xl border border-border-subtle bg-surface overflow-x-auto">
+              <div className="rounded-xl glass-card overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-border-subtle text-[12px] text-secondary">

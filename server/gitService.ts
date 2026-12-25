@@ -164,12 +164,26 @@ export async function discoverGitRepos(servers: ManagedServer[] = []): Promise<G
 
   scan(WORKSPACE_ROOT, 0);
 
-  // Also include explicit server cwds that have git repos (including worktrees outside subdirs)
+  // Also scan every added server cwd for .git repos (exact dir, parent repo via show-toplevel, and nested subdirs)
   for (const srv of servers) {
     try {
       const abs = resolveSafeWorkspacePath(srv.cwd || '.');
-      if (fs.existsSync(abs) && fs.existsSync(path.join(abs, '.git'))) {
-        foundPaths.add(abs);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) continue;
+      scan(abs, 1);
+      try {
+        const { stdout: topLevel } = await runGit(['rev-parse', '--show-toplevel'], abs, 2000);
+        const repoAbs = path.resolve(topLevel.trim());
+        const relToRoot = path.relative(WORKSPACE_ROOT, repoAbs);
+        if (
+          repoAbs &&
+          !relToRoot.startsWith('..') &&
+          !path.isAbsolute(relToRoot) &&
+          fs.existsSync(path.join(repoAbs, '.git'))
+        ) {
+          foundPaths.add(repoAbs);
+        }
+      } catch {
+        // Server path is not inside a git repo — ignore
       }
     } catch {
       // ignore out-of-workspace server cwd
@@ -179,13 +193,15 @@ export async function discoverGitRepos(servers: ManagedServer[] = []): Promise<G
   const summaries: GitRepoSummary[] = [];
   for (const abs of foundPaths) {
     try {
-      const status = await getRepoStatus(toWorkspaceRelative(abs));
-      const remotes = await listGitRemotes(toWorkspaceRelative(abs));
       const rel = toWorkspaceRelative(abs);
+      const status = await getRepoStatus(rel);
+      const remotes = await listGitRemotes(rel);
       const linkedServerIds = servers
         .filter((s) => {
-          const scwd = (s.cwd || '.').replace(/\\/g, '/');
-          return rel === '.' ? true : scwd === rel || scwd.startsWith(`${rel}/`);
+          const scwd = (s.cwd || '.').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') || '.';
+          if (rel === '.') return true;
+          if (scwd === '.') return false;
+          return scwd === rel || scwd.startsWith(`${rel}/`) || rel.startsWith(`${scwd}/`);
         })
         .map((s) => s.id);
 

@@ -232,10 +232,11 @@ export async function nativeShowMainWindow() {
   await invokeTauriCommand('show_main_window');
 }
 
-let lastAppliedNativeGlass: boolean | null = null;
+let lastAppliedNativeGlassKey: string | null = null;
 
 export async function syncNativeLiquidGlass({
   enabled,
+  theme = 'true-black',
 }: {
   enabled: boolean;
   theme?: 'true-black' | 'dark' | 'light';
@@ -243,12 +244,13 @@ export async function syncNativeLiquidGlass({
   if (typeof document === 'undefined') return false;
 
   if (!isTauriRuntime()) {
-    lastAppliedNativeGlass = null;
+    lastAppliedNativeGlassKey = null;
     document.documentElement.removeAttribute('data-native-glass');
     return false;
   }
 
-  if (lastAppliedNativeGlass === enabled) {
+  const nextKey = `${enabled}:${theme}`;
+  if (lastAppliedNativeGlassKey === nextKey) {
     return enabled;
   }
 
@@ -256,14 +258,14 @@ export async function syncNativeLiquidGlass({
   try {
     const supported = await isGlassSupported();
     if (!supported) {
-      lastAppliedNativeGlass = false;
+      lastAppliedNativeGlassKey = `false:${theme}`;
       document.documentElement.removeAttribute('data-native-glass');
       return false;
     }
 
     if (!enabled) {
       await setLiquidGlassEffect({ enabled: false });
-      lastAppliedNativeGlass = false;
+      lastAppliedNativeGlassKey = nextKey;
       document.documentElement.removeAttribute('data-native-glass');
       recordDiagnostic({
         command: 'plugin:liquid-glass|set_liquid_glass_effect',
@@ -278,9 +280,9 @@ export async function syncNativeLiquidGlass({
     await setLiquidGlassEffect({
       enabled: true,
       cornerRadius: 24,
-      variant: GlassMaterialVariant.Clear,
+      variant: theme === 'light' ? GlassMaterialVariant.Regular : GlassMaterialVariant.Clear,
     });
-    lastAppliedNativeGlass = true;
+    lastAppliedNativeGlassKey = nextKey;
     document.documentElement.setAttribute('data-native-glass', 'true');
     recordDiagnostic({
       command: 'plugin:liquid-glass|set_liquid_glass_effect',
@@ -291,7 +293,7 @@ export async function syncNativeLiquidGlass({
     });
     return true;
   } catch (err) {
-    lastAppliedNativeGlass = null;
+    lastAppliedNativeGlassKey = null;
     document.documentElement.removeAttribute('data-native-glass');
     recordDiagnostic({
       command: 'plugin:liquid-glass|set_liquid_glass_effect',

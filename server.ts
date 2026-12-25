@@ -50,7 +50,15 @@ import {
   unloadOllamaModels,
 } from './server/ollamaService';
 import { orderServersByDependencies, ProcessManager } from './server/processManager';
-import { probeRemoteTcp, validateRemoteHost } from './server/remoteService';
+import {
+  fetchAgentHealth,
+  fetchAgentSnapshot,
+  probeRemoteTcp,
+  validateAgentUrl,
+  validateRemoteHost,
+  validateSshParams,
+  verifySshCredentials,
+} from './server/remoteService';
 import { detectInstalledRuntimes } from './server/runtimeDetector';
 import { getStoragePaths, LocalStore } from './server/store';
 import {
@@ -163,9 +171,38 @@ function isAllowedDesktopOrigin(origin: string): boolean {
 }
 
 async function bootstrap() {
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    console.log(`ServerHub CLI
+
+Usage:
+  npm run dev                          Start server + web GUI (dev)
+  npm run headless                     Run all services without GUI (API, MCP, alerts, Telegram)
+  npm run headless:all                 Run headless and start all configured servers
+  npm run headless:prod                Run compiled server.mjs in headless mode
+
+Options:
+  --headless        Disable GUI / Vite serving; run API, MCP, monitoring & notifications in CLI
+  --start-all       Auto-start all configured managed servers on boot
+  --no-restore      Do not restore previously running servers on boot
+  --quiet           Only print warnings, errors, incidents, and notifications in CLI
+  --port <number>   Override listening port (default: 3000)
+  --host <addr>     Override bind host (default: 127.0.0.1 in sidecar/headless)
+  --sidecar         Run as Tauri desktop sidecar
+  --help, -h        Show this help message
+`);
+    process.exit(0);
+  }
+
   const bootStartedAt = Date.now();
   let startupMs = 0;
   const isSidecar = process.env.SERVERHUB_SIDECAR === '1' || process.argv.includes('--sidecar');
+  const isHeadless = process.env.SERVERHUB_HEADLESS === '1' || process.argv.includes('--headless');
+  const startAllOnBoot = process.argv.includes('--start-all');
+  const noRestore = process.argv.includes('--no-restore');
+  const quietMode = process.argv.includes('--quiet');
+  if (isHeadless) {
+    process.env.SERVERHUB_HEADLESS = '1';
+  }
   const PORT = resolveServerPort();
   const app = express();
 
@@ -186,11 +223,18 @@ async function bootstrap() {
 
   app.use('/api/webhooks/ingest', express.text({ type: '*/*', limit: '512kb' }));
   app.use(express.json({ limit: '2mb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    next(err);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      mode: isSidecar ? 'sidecar' : 'server',
+      mode: isHeadless ? 'headless' : isSidecar ? 'sidecar' : 'server',
       port: PORT,
       startupMs,
     });
@@ -233,9 +277,25 @@ async function bootstrap() {
   const processManager = new ProcessManager(store);
   const terminalService = new TerminalService();
 
-  // Optional session recovery if previously running servers existed
+  // Optional session recovery or --start-all boot in headless/server mode
   setTimeout(() => {
-    processManager.restorePreviousSession();
+    if (startAllOnBoot) {
+      const configured = processManager.listServers();
+      if (isHeadless) {
+        console.log(`[BOOT] Starting ${configured.length} configured server(s)...`);
+      }
+      for (const srv of configured) {
+        const res = processManager.startServer(srv.id);
+        if (!res.ok) {
+          console.error(`[BOOT][ERROR] Failed to start "${srv.name}": ${res.error}`);
+        }
+      }
+    } else if (!noRestore) {
+      const restored = processManager.restorePreviousSession();
+      if (isHeadless && restored > 0) {
+        console.log(`[BOOT] Restored ${restored} previously running server(s).`);
+      }
+    }
   }, 500);
 
   let latestMetrics: HostMetricsSnapshot = await collectHostMetrics();
@@ -268,15 +328,34 @@ async function bootstrap() {
     }
   }
 
-  processManager.onLog((entry) => broadcastEvent('log', entry));
+  processManager.onLog((entry) => {
+    broadcastEvent('log', entry);
+    if (!isHeadless) return;
+    const ts = entry.timestamp.slice(11, 19);
+    const prefix = `[${ts}][${entry.serverName}][${entry.level}]`;
+    if (entry.level === 'ERROR') {
+      console.error(`\x1b[31m${prefix}\x1b[0m ${entry.message}`);
+    } else if (entry.level === 'WARN') {
+      console.warn(`\x1b[33m${prefix}\x1b[0m ${entry.message}`);
+    } else if (!quietMode) {
+      console.log(`\x1b[90m${prefix}\x1b[0m ${entry.message}`);
+    }
+  });
   processManager.onStateChange(() => broadcastEvent('servers', processManager.listServers()));
-  processManager.onIncident((inc) => broadcastEvent('incident', inc));
+  processManager.onIncident((inc) => {
+    broadcastEvent('incident', inc);
+    if (isHeadless) {
+      console.error(
+        `\x1b[31m[INCIDENT][${inc.severity.toUpperCase()}]\x1b[0m ${inc.title}${inc.summary ? ` — ${inc.summary}` : ''}`
+      );
+    }
+  });
 
-  // Background host metrics & threshold monitor
+  // Background host metrics & threshold monitor (always active in headless mode even with 0 GUI clients)
   const metricsInterval = setInterval(async () => {
     try {
       const settings = store.getSettings();
-      if (!settings.metrics.backgroundMonitoring && sseClients.size === 0) {
+      if (!isHeadless && !settings.metrics.backgroundMonitoring && sseClients.size === 0) {
         return;
       }
 
@@ -2009,7 +2088,8 @@ async function bootstrap() {
 
   app.post('/api/terminal/sessions', (req, res) => {
     const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
-    const session = terminalService.createSession(title);
+    const cwd = typeof req.body?.cwd === 'string' ? req.body.cwd : undefined;
+    const session = terminalService.createSession(title, cwd);
     res.status(201).json({ session });
   });
 
@@ -2025,8 +2105,26 @@ async function bootstrap() {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
     res.write(`event: data\ndata: ${JSON.stringify(history)}\n\n`);
-    const unsub = terminalService.subscribe(id, (chunk) => {
-      res.write(`event: data\ndata: ${JSON.stringify(chunk)}\n\n`);
+    const meta = terminalService.getMeta(id);
+    if (meta) {
+      res.write(`event: meta\ndata: ${JSON.stringify(meta)}\n\n`);
+    }
+    const unsub = terminalService.subscribeEvents(id, (ev) => {
+      if (ev.type === 'data') {
+        res.write(`event: data\ndata: ${JSON.stringify(ev.chunk)}\n\n`);
+      } else if (ev.type === 'meta') {
+        res.write(
+          `event: meta\ndata: ${JSON.stringify({
+            cwd: ev.cwd,
+            shell: ev.shell,
+            running: ev.running,
+            exited: ev.exited,
+            exitCode: ev.exitCode,
+          })}\n\n`
+        );
+      } else if (ev.type === 'clear') {
+        res.write(`event: clear\ndata: true\n\n`);
+      }
     });
     req.on('close', () => {
       unsub?.();
@@ -2053,12 +2151,107 @@ async function bootstrap() {
     res.json({ ok });
   });
 
+  app.post('/api/terminal/sessions/:id/restart', (req, res) => {
+    const session = terminalService.restartSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'Terminal session not found.' });
+      return;
+    }
+    res.json({ session });
+  });
+
+  app.post('/api/terminal/sessions/:id/complete', (req, res) => {
+    const input = typeof req.body?.input === 'string' ? req.body.input : '';
+    const result = terminalService.completeInput(req.params.id, input);
+    res.json(result);
+  });
+
   app.delete('/api/terminal/sessions/:id', (req, res) => {
     terminalService.closeSession(req.params.id);
     res.json({ ok: true });
   });
 
-  // Remote Servers
+  // Remote Servers & Ultra-Lightweight Telemetry Agent
+  const REMOTE_AGENT_VERSION = '1.0.0';
+  const AGENT_FILES: Record<
+    'linux-x64' | 'python' | 'c-source',
+    { label: string; filename: string; relPath: string; ramEstimate: string; platform: string; mime: string }
+  > = {
+    'linux-x64': {
+      label: 'Linux x64 Binary',
+      filename: 'serverhub-agent-linux-x64',
+      relPath: 'agent/dist/serverhub-agent-linux-x64',
+      ramEstimate: '~2 MB RAM',
+      platform: 'Linux (x86_64)',
+      mime: 'application/octet-stream',
+    },
+    python: {
+      label: 'Python 3 Script',
+      filename: 'serverhub-agent.py',
+      relPath: 'agent/serverhub-agent.py',
+      ramEstimate: '~15 MB RAM',
+      platform: 'Linux / macOS / Windows',
+      mime: 'text/x-python; charset=utf-8',
+    },
+    'c-source': {
+      label: 'C Source (Build Anywhere)',
+      filename: 'serverhub-agent.c',
+      relPath: 'agent/serverhub-agent.c',
+      ramEstimate: '~2 MB RAM',
+      platform: 'Any Linux (ARM64 / x64)',
+      mime: 'text/plain; charset=utf-8',
+    },
+  };
+
+  app.get('/api/remotes/agent/meta', (_req, res) => {
+    const targets = (Object.keys(AGENT_FILES) as Array<keyof typeof AGENT_FILES>).map((id) => {
+      const cfg = AGENT_FILES[id];
+      const fullPath = path.resolve(process.cwd(), cfg.relPath);
+      let sizeBytes = 0;
+      try {
+        if (fs.existsSync(fullPath)) {
+          sizeBytes = fs.statSync(fullPath).size;
+        }
+      } catch {
+        sizeBytes = 0;
+      }
+      return {
+        id,
+        label: cfg.label,
+        filename: cfg.filename,
+        sizeBytes,
+        ramEstimate: cfg.ramEstimate,
+        platform: cfg.platform,
+        downloadPath: `/api/remotes/agent/download/${id}`,
+      };
+    });
+    res.json({
+      version: REMOTE_AGENT_VERSION,
+      defaultPort: 9109,
+      targets,
+    });
+  });
+
+  app.get('/api/remotes/agent/download/:target', (req, res) => {
+    const target = req.params.target as keyof typeof AGENT_FILES;
+    if (!Object.prototype.hasOwnProperty.call(AGENT_FILES, target)) {
+      res.status(404).json({ error: 'Unknown agent target.' });
+      return;
+    }
+    const cfg = AGENT_FILES[target];
+    const baseDir = path.resolve(process.cwd(), 'agent');
+    const resolved = path.resolve(process.cwd(), cfg.relPath);
+    if (!resolved.startsWith(baseDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'Agent artifact is not available on this host.' });
+      return;
+    }
+    res.setHeader('Content-Type', cfg.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${cfg.filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(resolved);
+  });
+
   app.get('/api/remotes', (_req, res) => {
     res.json({ remotes: store.listRemotes() });
   });
@@ -2067,17 +2260,92 @@ async function bootstrap() {
     try {
       const body = req.body as Partial<RemoteServer>;
       const name = String(body.name || '').trim();
-      const host = String(body.host || '').trim();
-      const port = Number(body.port) || 22;
-      const valid = validateRemoteHost(host, port);
-      if (!name || !valid.ok) {
-        res.status(400).json({ error: !name ? 'Remote name is required.' : valid.error });
+      const mode = body.mode === 'agent' ? 'agent' : 'ssh';
+      if (!name) {
+        res.status(400).json({ error: 'Remote name is required.' });
         return;
       }
 
-      const probe = await probeRemoteTcp(host, port, store.getSettings().remoteAccess.timeoutMs);
+      const id = body.id || crypto.randomUUID();
+      const existing = body.id ? store.listRemotes().find((r) => r.id === body.id) : undefined;
+      const timeoutMs = store.getSettings().remoteAccess.timeoutMs;
+
+      if (mode === 'agent') {
+        const rawUrl = String(body.agentUrl || '').trim();
+        const urlCheck = validateAgentUrl(rawUrl);
+        if (!urlCheck.ok || !urlCheck.url || !urlCheck.normalized) {
+          res.status(400).json({ error: urlCheck.error || 'Valid agent URL is required.' });
+          return;
+        }
+        const suppliedToken = typeof body.agentToken === 'string' ? body.agentToken.trim() : '';
+        const existingToken = existing ? store.getRemoteAgentToken(existing.id) : '';
+        if (!suppliedToken && !existingToken) {
+          res.status(400).json({ error: 'Agent Bearer token is required.' });
+          return;
+        }
+        const tokenToTest = suppliedToken || existingToken;
+        const parsed = urlCheck.url;
+        const derivedHost = parsed.hostname.replace(/^\[|\]$/g, '');
+        const derivedPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+
+        const health = await fetchAgentHealth(urlCheck.normalized, timeoutMs);
+        let osLabel = String(body.osLabel || existing?.osLabel || health.os || 'Linux').trim();
+        let status: RemoteServer['status'] = health.status;
+        let latencyMs = health.latencyMs;
+        let agentVersion = health.version ?? existing?.agentVersion ?? null;
+        let agentRssBytes = health.rssBytes ?? existing?.agentRssBytes ?? null;
+        let agentRuntime = health.runtime ?? existing?.agentRuntime ?? null;
+
+        if (health.status === 'online') {
+          const snap = await fetchAgentSnapshot(urlCheck.normalized, tokenToTest, timeoutMs);
+          if (snap.ok && snap.snapshot) {
+            osLabel = snap.snapshot.os || osLabel;
+            agentVersion = snap.snapshot.agent?.version || agentVersion;
+            agentRssBytes = snap.snapshot.agent?.rssBytes ?? agentRssBytes;
+            agentRuntime = snap.snapshot.agent?.runtime || agentRuntime;
+            latencyMs = snap.latencyMs ?? latencyMs;
+          } else if (snap.statusCode === 401 || snap.statusCode === 403) {
+            status = 'offline';
+          }
+        }
+
+        const remote: RemoteServer = {
+          id,
+          name,
+          host: derivedHost,
+          port: derivedPort,
+          username: String(body.username || existing?.username || 'agent').trim(),
+          keyPath: String(body.keyPath || existing?.keyPath || '').trim(),
+          osLabel,
+          status,
+          latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+          tags: Array.isArray(body.tags) ? body.tags : existing?.tags || [],
+          notes: String(body.notes ?? existing?.notes ?? ''),
+          mode: 'agent',
+          agentUrl: urlCheck.normalized,
+          agentToken: suppliedToken || undefined,
+          agentVersion,
+          agentRssBytes,
+          agentRuntime,
+        };
+        store.upsertRemote(remote);
+        const saved = store.listRemotes().find((r) => r.id === id) || { ...remote, agentToken: undefined };
+        res.status(201).json({ remote: saved, remotes: store.listRemotes() });
+        return;
+      }
+
+      const host = String(body.host || '').trim();
+      const port = Number(body.port) || 22;
+      const valid = validateRemoteHost(host, port);
+      if (!valid.ok) {
+        res.status(400).json({ error: valid.error });
+        return;
+      }
+
+      const probe = await probeRemoteTcp(host, port, timeoutMs);
       const remote: RemoteServer = {
-        id: body.id || crypto.randomUUID(),
+        id,
         name,
         host,
         port,
@@ -2089,9 +2357,12 @@ async function bootstrap() {
         lastCheckedAt: new Date().toISOString(),
         tags: Array.isArray(body.tags) ? body.tags : [],
         notes: String(body.notes || ''),
+        mode: 'ssh',
+        agentUrl: '',
       };
       store.upsertRemote(remote);
-      res.status(201).json({ remote, remotes: store.listRemotes() });
+      const saved = store.listRemotes().find((r) => r.id === id) || remote;
+      res.status(201).json({ remote: saved, remotes: store.listRemotes() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save remote server.' });
     }
@@ -2104,7 +2375,39 @@ async function bootstrap() {
         res.status(404).json({ error: 'Remote server not found.' });
         return;
       }
-      const probe = await probeRemoteTcp(remote.host, remote.port, store.getSettings().remoteAccess.timeoutMs);
+      const timeoutMs = store.getSettings().remoteAccess.timeoutMs;
+      if (remote.mode === 'agent' && remote.agentUrl) {
+        const token = store.getRemoteAgentToken(remote.id);
+        const snap = await fetchAgentSnapshot(remote.agentUrl, token, timeoutMs);
+        if (snap.ok && snap.snapshot) {
+          const updated: RemoteServer = {
+            ...remote,
+            status: 'online',
+            latencyMs: snap.latencyMs,
+            lastCheckedAt: new Date().toISOString(),
+            osLabel: snap.snapshot.os || remote.osLabel,
+            agentVersion: snap.snapshot.agent?.version || remote.agentVersion,
+            agentRssBytes: snap.snapshot.agent?.rssBytes ?? remote.agentRssBytes,
+            agentRuntime: snap.snapshot.agent?.runtime || remote.agentRuntime,
+          };
+          store.upsertRemote(updated);
+          const clean = store.listRemotes().find((r) => r.id === remote.id) || updated;
+          res.json({ remote: clean, snapshot: snap.snapshot, remotes: store.listRemotes() });
+          return;
+        }
+        const updated: RemoteServer = {
+          ...remote,
+          status: 'offline',
+          latencyMs: snap.latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+        };
+        store.upsertRemote(updated);
+        const clean = store.listRemotes().find((r) => r.id === remote.id) || updated;
+        res.json({ remote: clean, error: snap.error, remotes: store.listRemotes() });
+        return;
+      }
+
+      const probe = await probeRemoteTcp(remote.host, remote.port, timeoutMs);
       const updated: RemoteServer = {
         ...remote,
         status: probe.status,
@@ -2118,9 +2421,185 @@ async function bootstrap() {
     }
   });
 
+  app.get('/api/remotes/:id/snapshot', async (req, res) => {
+    try {
+      const remote = store.listRemotes().find((r) => r.id === req.params.id);
+      if (!remote) {
+        res.status(404).json({ error: 'Remote server not found.' });
+        return;
+      }
+      if (remote.mode !== 'agent' || !remote.agentUrl) {
+        res.status(400).json({ error: 'This remote is configured as SSH-only. Switch it to Lightweight Agent mode to view live telemetry.' });
+        return;
+      }
+      const token = store.getRemoteAgentToken(remote.id);
+      const timeoutMs = store.getSettings().remoteAccess.timeoutMs;
+      const result = await fetchAgentSnapshot(remote.agentUrl, token, Math.max(timeoutMs, 4500));
+      if (!result.ok || !result.snapshot) {
+        store.upsertRemote({
+          ...remote,
+          status: 'offline',
+          latencyMs: result.latencyMs,
+          lastCheckedAt: new Date().toISOString(),
+        });
+        res.status(result.statusCode || 502).json({
+          error: result.error || 'Unable to fetch telemetry from agent.',
+          remotes: store.listRemotes(),
+        });
+        return;
+      }
+
+      store.upsertRemote({
+        ...remote,
+        status: 'online',
+        latencyMs: result.latencyMs,
+        lastCheckedAt: new Date().toISOString(),
+        osLabel: result.snapshot.os || remote.osLabel,
+        agentVersion: result.snapshot.agent?.version || remote.agentVersion,
+        agentRssBytes: result.snapshot.agent?.rssBytes ?? remote.agentRssBytes,
+        agentRuntime: result.snapshot.agent?.runtime || remote.agentRuntime,
+      });
+      res.json({
+        snapshot: result.snapshot,
+        remote: store.listRemotes().find((r) => r.id === remote.id),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load remote snapshot.' });
+    }
+  });
+
   app.delete('/api/remotes/:id', (req, res) => {
     store.deleteRemote(req.params.id);
     res.json({ ok: true, remotes: store.listRemotes() });
+  });
+
+  // SSH Credential Verification & Persistent Connection Logs
+  app.get('/api/remotes/ssh/logs', (req, res) => {
+    const limit = Number(req.query.limit) || 50;
+    res.json({ logs: store.listSshConnectionLogs(limit) });
+  });
+
+  app.post('/api/remotes/ssh/verify', async (req, res) => {
+    try {
+      const body = req.body as {
+        host?: string;
+        port?: number;
+        username?: string;
+        keyPath?: string;
+      };
+      const validated = validateSshParams({
+        host: String(body.host || ''),
+        port: Number(body.port) || 22,
+        username: String(body.username || ''),
+        keyPath: String(body.keyPath || ''),
+      });
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const timeoutMs = store.getSettings().remoteAccess.timeoutMs;
+      const result = await verifySshCredentials({
+        host: validated.host,
+        port: validated.port,
+        username: validated.username,
+        keyPath: validated.keyPath,
+        timeoutMs,
+      });
+
+      const logStatus: 'verified' | 'failed' = result.authenticated || (result.reachable && result.ok) ? 'verified' : 'failed';
+      const message = result.authenticated
+        ? `SSH auth verified${result.banner ? ` (${result.banner})` : ''}`
+        : result.error || 'Verification failed.';
+
+      const log = {
+        id: crypto.randomUUID(),
+        host: validated.host,
+        port: validated.port,
+        username: validated.username,
+        keyPath: validated.keyPath,
+        status: logStatus,
+        authMethod: result.authMethod,
+        latencyMs: result.latencyMs,
+        message,
+        createdAt: new Date().toISOString(),
+      };
+      store.addSshConnectionLog(log);
+
+      // Update any matching saved SSH remote's live status & latency
+      const matching = store
+        .listRemotes()
+        .find((r) => r.mode !== 'agent' && r.host === validated.host && r.port === validated.port);
+      if (matching) {
+        store.upsertRemote({
+          ...matching,
+          status: result.reachable ? 'online' : 'offline',
+          latencyMs: result.latencyMs,
+          lastCheckedAt: log.createdAt,
+        });
+      }
+
+      res.json({ ...result, log });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to verify SSH connection.' });
+    }
+  });
+
+  app.post('/api/remotes/ssh/logs', (req, res) => {
+    try {
+      const body = req.body as {
+        host?: string;
+        port?: number;
+        username?: string;
+        keyPath?: string;
+        status?: 'verified' | 'connected' | 'failed';
+        authMethod?: 'key' | 'agent' | 'tcp-only';
+        latencyMs?: number | null;
+        message?: string;
+      };
+      const validated = validateSshParams({
+        host: String(body.host || ''),
+        port: Number(body.port) || 22,
+        username: String(body.username || ''),
+        keyPath: String(body.keyPath || ''),
+      });
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const status =
+        body.status === 'verified' || body.status === 'connected' || body.status === 'failed'
+          ? body.status
+          : 'connected';
+      const authMethod =
+        body.authMethod === 'key' || body.authMethod === 'agent' || body.authMethod === 'tcp-only'
+          ? body.authMethod
+          : validated.keyPath
+            ? 'key'
+            : 'agent';
+      const log = {
+        id: crypto.randomUUID(),
+        host: validated.host,
+        port: validated.port,
+        username: validated.username,
+        keyPath: validated.keyPath,
+        status,
+        authMethod,
+        latencyMs: typeof body.latencyMs === 'number' && Number.isFinite(body.latencyMs) ? Math.round(body.latencyMs) : null,
+        message: String(body.message || (status === 'connected' ? 'Launched SSH terminal session' : 'SSH event')).slice(0, 400),
+        createdAt: new Date().toISOString(),
+      };
+      store.addSshConnectionLog(log);
+      res.status(201).json({ log, logs: store.listSshConnectionLogs(50) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to record SSH log.' });
+    }
+  });
+
+  app.delete('/api/remotes/ssh/logs', (_req, res) => {
+    store.clearSshConnectionLogs();
+    res.json({ ok: true, logs: [] });
   });
 
   // Environment Variables
@@ -2444,16 +2923,49 @@ async function bootstrap() {
   const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/notrealsuryansh/Server-Hub/releases/latest';
   const GITHUB_RELEASES_FALLBACK_URL = 'https://github.com/notrealsuryansh/Server-Hub/releases/latest';
 
+  const TRUSTED_GITHUB_DOWNLOAD_HOSTS = new Set([
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+    'codeload.githubusercontent.com',
+    'media.githubusercontent.com',
+  ]);
+
   const isTrustedGithubUrl = (rawUrl: string): boolean => {
     try {
       const parsed = new URL(rawUrl);
-      return (
-        parsed.protocol === 'https:' &&
-        (parsed.hostname === 'github.com' || parsed.hostname === 'objects.githubusercontent.com')
-      );
+      if (parsed.protocol !== 'https:') return false;
+      return TRUSTED_GITHUB_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
     } catch {
       return false;
     }
+  };
+
+  const isBuildHelperAsset = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return (
+      lower.startsWith('linuxdeploy') ||
+      lower.includes('linuxdeploy-plugin') ||
+      lower.startsWith('appimagetool')
+    );
+  };
+
+  const normalizeTargetPlatform = (raw?: string | null): 'windows' | 'macos' | 'linux' => {
+    const val = (raw || '').toLowerCase().trim();
+    if (val === 'win32' || val === 'windows' || val === 'win') return 'windows';
+    if (val === 'darwin' || val === 'macos' || val === 'mac') return 'macos';
+    if (val === 'linux') return 'linux';
+    if (process.platform === 'win32') return 'windows';
+    if (process.platform === 'darwin') return 'macos';
+    return 'linux';
+  };
+
+  const normalizeTargetArch = (raw?: string | null): 'arm64' | 'x64' => {
+    const val = (raw || '').toLowerCase().trim();
+    if (val === 'arm64' || val === 'aarch64') return 'arm64';
+    if (val === 'x64' || val === 'x86_64' || val === 'amd64') return 'x64';
+    return process.arch === 'arm64' ? 'arm64' : 'x64';
   };
 
   const sanitizeAssetFileName = (name: string): string =>
@@ -2470,6 +2982,8 @@ async function bootstrap() {
     let kind: 'installer' | 'archive' | 'checksum' | 'other' = 'other';
     if (lower === 'sha256sums.txt' || lower.endsWith('.sha256') || lower.endsWith('.sig')) {
       kind = 'checksum';
+    } else if (isBuildHelperAsset(name)) {
+      kind = 'other';
     } else if (
       lower.endsWith('.exe') ||
       lower.endsWith('.msi') ||
@@ -2507,33 +3021,45 @@ async function bootstrap() {
   };
 
   const pickRecommendedAsset = (
-    assets: Array<{ name: string; browser_download_url: string; size?: number }>
+    assets: Array<{ name: string; browser_download_url: string; size?: number }>,
+    targetPlatform?: string | null,
+    targetArch?: string | null
   ) => {
+    const installers = assets.filter((a) => classifyReleaseAsset(a.name).kind === 'installer');
+    const pool = installers.length > 0 ? installers : assets.filter((a) => !isBuildHelperAsset(a.name));
+    const platform = normalizeTargetPlatform(targetPlatform);
+    const arch = normalizeTargetArch(targetArch);
+    const isArm = arch === 'arm64';
+
     const pick = (predicates: Array<(name: string) => boolean>) => {
       for (const pred of predicates) {
-        const hit = assets.find((a) => pred(a.name));
+        const hit = pool.find((a) => pred(a.name));
         if (hit) return hit;
       }
       return null;
     };
 
-    if (process.platform === 'win32') {
+    if (platform === 'windows') {
       return pick([
+        (n) => (isArm ? /arm64|aarch64/i.test(n) : /x64|x86_64|amd64/i.test(n)) && n.toLowerCase().endsWith('-setup.exe'),
         (n) => n.toLowerCase().endsWith('-setup.exe'),
+        (n) => (isArm ? /arm64|aarch64/i.test(n) : /x64|x86_64|amd64/i.test(n)) && n.toLowerCase().endsWith('.exe'),
         (n) => n.toLowerCase().endsWith('.exe'),
         (n) => n.toLowerCase().endsWith('.msi'),
       ]);
     }
-    if (process.platform === 'darwin') {
-      const isArm = process.arch === 'arm64';
+    if (platform === 'macos') {
       return pick([
         (n) => (isArm ? /aarch64|arm64/i.test(n) : /x86_64|x64|amd64/i.test(n)) && n.toLowerCase().endsWith('.dmg'),
+        (n) => /universal/i.test(n) && n.toLowerCase().endsWith('.dmg'),
         (n) => n.toLowerCase().endsWith('.dmg'),
         (n) => n.toLowerCase().endsWith('.pkg'),
       ]);
     }
     return pick([
+      (n) => (isArm ? /aarch64|arm64/i.test(n) : /amd64|x86_64|x64/i.test(n)) && n.toLowerCase().endsWith('.appimage'),
       (n) => n.toLowerCase().endsWith('.appimage'),
+      (n) => (isArm ? /aarch64|arm64/i.test(n) : /amd64|x86_64|x64/i.test(n)) && n.toLowerCase().endsWith('.deb'),
       (n) => n.toLowerCase().endsWith('.deb'),
       (n) => n.toLowerCase().endsWith('.rpm'),
     ]);
@@ -2591,9 +3117,12 @@ async function bootstrap() {
     try {
       const sumsRes = await fetch(sumsAsset.browser_download_url, {
         headers: { 'User-Agent': 'ServerHub-Updater' },
+        redirect: 'follow',
         signal: signal || AbortSignal.timeout(15000),
       });
-      if (!sumsRes.ok) return { verified: false, mismatch: false, expectedHash: null };
+      if (!sumsRes.ok || !isTrustedGithubUrl(sumsRes.url)) {
+        return { verified: false, mismatch: false, expectedHash: null };
+      }
       const sumsText = await sumsRes.text();
       const line = sumsText
         .split(/\r?\n/)
@@ -2915,8 +3444,14 @@ async function bootstrap() {
     };
   };
 
-  app.get('/api/updates/assets', async (_req, res) => {
+  app.get('/api/updates/assets', async (req, res) => {
     const { updatesDir } = getStoragePaths();
+    const targetPlatform = normalizeTargetPlatform(
+      typeof req.query.platform === 'string' ? req.query.platform : null
+    );
+    const targetArch = normalizeTargetArch(
+      typeof req.query.arch === 'string' ? req.query.arch : null
+    );
     try {
       const release = await fetchLatestRelease();
       if (release.notFound) {
@@ -2926,8 +3461,8 @@ async function bootstrap() {
           releaseUrl: GITHUB_RELEASES_FALLBACK_URL,
           publishedAt: null,
           notes: '',
-          hostPlatform: process.platform,
-          hostArch: process.arch,
+          hostPlatform: targetPlatform,
+          hostArch: targetArch,
           updatesDir,
           recommendedAssetName: null,
           hasChecksumFile: false,
@@ -2935,11 +3470,14 @@ async function bootstrap() {
         });
       }
 
-      const recommended = pickRecommendedAsset(release.assets);
+      const recommended = pickRecommendedAsset(release.assets, targetPlatform, targetArch);
       const hasChecksumFile = release.assets.some((a) => a.name === 'SHA256SUMS.txt');
 
       const assets = release.assets
-        .filter((a) => classifyReleaseAsset(a.name).kind !== 'checksum')
+        .filter((a) => {
+          const kind = classifyReleaseAsset(a.name).kind;
+          return kind !== 'checksum' && !isBuildHelperAsset(a.name);
+        })
         .map((a) => {
           const meta = classifyReleaseAsset(a.name);
           const safeName = sanitizeAssetFileName(a.name);
@@ -2978,8 +3516,8 @@ async function bootstrap() {
         releaseUrl: release.releaseUrl,
         publishedAt: release.publishedAt,
         notes: release.notes,
-        hostPlatform: process.platform,
-        hostArch: process.arch,
+        hostPlatform: targetPlatform,
+        hostArch: targetArch,
         updatesDir,
         recommendedAssetName: recommended?.name || null,
         hasChecksumFile,
@@ -3518,13 +4056,31 @@ async function bootstrap() {
     }
   });
 
-  // Frontend middleware / static production serve (skipped when launched as Tauri sidecar unless dist exists)
+  // Frontend middleware / static production serve (skipped in headless mode or sidecar without dist)
   const distDir = path.resolve(process.cwd(), 'dist');
   const nodeEnvKey = 'NODE_ENV';
   const runtimeNodeEnv = process.env[nodeEnvKey];
-  const isProd = (runtimeNodeEnv === 'production' || isSidecar) && fs.existsSync(distDir);
+  const isProd = !isHeadless && (runtimeNodeEnv === 'production' || isSidecar) && fs.existsSync(distDir);
 
-  if (isProd) {
+  if (isHeadless) {
+    app.get('/', (_req, res) => {
+      const settings = store.getSettings();
+      const tg = settings.notifications.telegram;
+      const tgReady = Boolean(
+        tg?.enabled && (tg.webhookUrl?.trim() || (tg.botToken?.trim() && tg.chatId?.trim()))
+      );
+      res.json({
+        ok: true,
+        mode: 'headless',
+        port: PORT,
+        mcpEndpoint: '/api/mcp',
+        serversCount: processManager.listServers().length,
+        runningCount: processManager.listServers().filter((s) => s.status === 'running').length,
+        telegramEnabled: tgReady,
+        webhookEnabled: Boolean(settings.integrations.webhookUrl?.trim()),
+      });
+    });
+  } else if (isProd) {
     app.use(
       express.static(distDir, {
         maxAge: '1h',
@@ -3555,10 +4111,33 @@ async function bootstrap() {
     app.use(vite.middlewares);
   }
 
-  const bindHost = resolveBindHost(isSidecar);
+  const bindHost = resolveBindHost(isSidecar || isHeadless);
   const server = app.listen(PORT, bindHost, () => {
     startupMs = Date.now() - bootStartedAt;
-    if (isLoopbackHost(bindHost)) {
+    if (isHeadless) {
+      const settings = store.getSettings();
+      const tg = settings.notifications.telegram;
+      const tgReady = Boolean(
+        tg?.enabled && (tg.webhookUrl?.trim() || (tg.botToken?.trim() && tg.chatId?.trim()))
+      );
+      const webhookReady = Boolean(settings.integrations.webhookUrl?.trim());
+      const configuredCount = processManager.listServers().length;
+      const baseUrl = `http://${bindHost}:${PORT}`;
+      console.log(`ServerHub HEADLESS started in ${startupMs}ms (no GUI / no Vite)`);
+      console.log(`  API:        ${baseUrl}/api/health`);
+      console.log(`  MCP:        ${baseUrl}/api/mcp`);
+      console.log(`  Servers:    ${configuredCount} configured${startAllOnBoot ? ' (--start-all)' : ''}`);
+      console.log(`  Telegram:   ${tgReady ? 'ENABLED' : 'not configured (enable in Settings or SQLite)'}`);
+      console.log(`  Webhook:    ${webhookReady ? 'ENABLED' : 'not configured'}`);
+      console.log(`  Monitor:    ACTIVE (alerts, incidents & logs streaming to CLI)`);
+      if (quietMode) {
+        console.log(`  Log Level:  QUIET (warnings, errors, incidents & notify only)`);
+      }
+      if (!isLoopbackHost(bindHost)) {
+        console.log(`  Network:    external/LAN bind enabled via SERVERHUB_HOST/--host`);
+      }
+      console.log('Press Ctrl+C to gracefully stop all managed servers and exit.\n');
+    } else if (isLoopbackHost(bindHost)) {
       console.log(`ServerHub listening on http://${bindHost}:${PORT} (${startupMs}ms) [localhost-only]`);
     } else {
       console.log(
@@ -3567,7 +4146,19 @@ async function bootstrap() {
     }
   });
 
+  if (isHeadless) {
+    process.on('unhandledRejection', (reason) => {
+      console.error('[HEADLESS][UNHANDLED REJECTION]', reason);
+    });
+    process.on('uncaughtException', (err) => {
+      console.error('[HEADLESS][UNCAUGHT EXCEPTION]', err);
+    });
+  }
+
   const cleanup = async () => {
+    if (isHeadless) {
+      console.log('\n[SHUTDOWN] Stopping managed servers and closing SQLite store...');
+    }
     clearInterval(metricsInterval);
     terminalService.closeAll();
     await processManager.shutdownAll();
@@ -3580,4 +4171,7 @@ async function bootstrap() {
   process.on('SIGTERM', cleanup);
 }
 
-bootstrap();
+bootstrap().catch((err) => {
+  console.error('[SERVERHUB][FATAL]', err);
+  process.exit(1);
+});

@@ -70,7 +70,7 @@ export function MetricsPage() {
         <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>CPU Usage</span>
               <Cpu className="w-5 h-5 text-accent" />
@@ -87,7 +87,7 @@ export function MetricsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Memory</span>
               <MemoryStick className="w-5 h-5 text-sky-600 dark:text-sky-400" />
@@ -100,7 +100,7 @@ export function MetricsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Network I/O</span>
               <Network className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -113,7 +113,7 @@ export function MetricsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary">
               <span>Filesystem</span>
               <HardDrive className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -180,7 +180,7 @@ export function MetricsPage() {
 
       {/* Active Server Breakdown + Host Environment */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <div className="lg:col-span-2 rounded-xl glass-card p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="section-title">Managed Server Footprint</h2>
             <span className="text-[12px] text-muted font-mono tabular-nums">
@@ -222,7 +222,7 @@ export function MetricsPage() {
           )}
         </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+        <div className="rounded-xl glass-card p-4 space-y-3">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-accent" />
             <h2 className="section-title">Host Runtime</h2>

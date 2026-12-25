@@ -51,10 +51,22 @@ export function formatTimestamp(
 
 export function detectClientOs(): 'macos' | 'windows' | 'linux' {
   if (typeof navigator === 'undefined') return 'linux';
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const hint = (nav.userAgentData?.platform || '').toLowerCase();
   const platform = (navigator.platform || navigator.userAgent || '').toLowerCase();
-  if (platform.includes('mac')) return 'macos';
-  if (platform.includes('win')) return 'windows';
+  const combined = `${hint} ${platform} ${(navigator.userAgent || '').toLowerCase()}`;
+  if (combined.includes('mac') || combined.includes('darwin')) return 'macos';
+  if (combined.includes('win')) return 'windows';
   return 'linux';
+}
+
+export function detectClientArch(): 'arm64' | 'x64' {
+  if (typeof navigator === 'undefined') return 'x64';
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('arm64') || ua.includes('aarch64') || ua.includes('apple silicon')) {
+    return 'arm64';
+  }
+  return 'x64';
 }
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8') {

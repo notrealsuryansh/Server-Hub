@@ -359,7 +359,7 @@ export function McpPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-border-subtle bg-surface">
+          <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl glass-card">
             <span className="text-[13px] font-medium text-primary">
               {config?.enabled ? 'MCP Enabled' : 'MCP Paused'}
             </span>
@@ -394,7 +394,7 @@ export function McpPage() {
         <StatCardsSkeleton count={4} columnsClassName="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Gateway Status</span>
               <Blocks className="w-5 h-5 text-accent" />
@@ -406,7 +406,7 @@ export function McpPage() {
             <div className="text-[12px] font-mono text-muted mt-1.5 truncate">/api/mcp</div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>MCP Capabilities</span>
               <TerminalIcon className="w-5 h-5 text-sky-600 dark:text-sky-400" />
@@ -419,7 +419,7 @@ export function McpPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>Authentication</span>
               <KeyRound className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -432,7 +432,7 @@ export function McpPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-border-subtle bg-surface p-4">
+          <div className="rounded-xl glass-card p-4">
             <div className="flex items-center justify-between text-[12px] text-secondary mb-2">
               <span>AI Activity</span>
               <Shield className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
@@ -521,7 +521,7 @@ export function McpPage() {
       {tab === 'setup' && (!loading || config) && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Credentials & Endpoints */}
-          <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface p-5 space-y-4">
+          <div className="lg:col-span-5 rounded-xl glass-card p-5 space-y-4">
             <h2 className="section-title">Connection Endpoints</h2>
 
             <div className="space-y-3">
@@ -610,7 +610,7 @@ export function McpPage() {
           </div>
 
           {/* Client Config Snippets */}
-          <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface p-5 space-y-4">
+          <div className="lg:col-span-7 rounded-xl glass-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="section-title">Connect an AI Client</h2>
@@ -658,7 +658,7 @@ export function McpPage() {
       {tab === 'playground' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Tool List */}
-          <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface p-3.5 space-y-3">
+          <div className="lg:col-span-5 rounded-xl glass-card p-3.5 space-y-3">
             <SearchField
               value={toolSearch}
               onChange={setToolSearch}
@@ -696,7 +696,7 @@ export function McpPage() {
           </div>
 
           {/* Playground Runner */}
-          <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface p-5 space-y-4">
+          <div className="lg:col-span-7 rounded-xl glass-card p-5 space-y-4">
             {selectedTool ? (
               <>
                 <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-border-subtle">
@@ -764,7 +764,7 @@ export function McpPage() {
       )}
 
       {tab === 'permissions' && config && (
-        <div className="rounded-xl border border-border-subtle bg-surface p-6 max-w-3xl">
+        <div className="rounded-xl glass-card p-6 max-w-3xl">
           <h2 className="section-title">MCP Security & Capability Scopes</h2>
           <p className="text-[13px] text-secondary mt-1 pb-4 border-b border-border-subtle">
             Control authentication and fine-grained AI agent permissions across ServerHub subsystems.
@@ -892,7 +892,7 @@ export function McpPage() {
             rowKey={(l) => l.id}
             loading={loading}
             emptyState={
-              <div className="rounded-xl border border-border-subtle bg-surface p-10 text-center text-[13px] text-muted">
+              <div className="rounded-xl glass-card p-10 text-center text-[13px] text-muted">
                 No MCP calls recorded yet. Connect an AI client or run a tool in the Playground tab.
               </div>
             }

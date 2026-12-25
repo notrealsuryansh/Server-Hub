@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Network, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Network, PowerOff, RefreshCw } from 'lucide-react';
 import type { PortInfo } from '../shared/types';
 import { api } from '../lib/api';
+import { useServerHub } from '../context/ServerHubContext';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { Button, EmptyState, FilterBar, SearchField, Tabs } from '../components/ui/Primitives';
+import { useToast } from '../components/ui/Toast';
 
 export function PortsPage() {
+  const { servers, stopServer } = useServerHub();
+  const { pushToast } = useToast();
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [closingKey, setClosingKey] = useState<string | null>(null);
   const [protocol, setProtocol] = useState<'ALL' | 'TCP' | 'UDP'>('ALL');
   const [search, setSearch] = useState('');
 
@@ -25,6 +30,45 @@ export function PortsPage() {
     const timer = setInterval(load, 5000);
     return () => clearInterval(timer);
   }, [load]);
+
+  const handleClosePort = useCallback(
+    async (p: PortInfo) => {
+      const rowKey = `${p.protocol}-${p.address}-${p.port}`;
+      if (p.port === 3000) {
+        pushToast('info', 'Protected port', 'Port 3000 is used by ServerHub itself.');
+        return;
+      }
+      const managedServer = servers.find(
+        (s) => s.status === 'running' && ((p.pid && s.pid === p.pid) || s.port === p.port)
+      );
+      if (!managedServer && !p.pid) {
+        pushToast('error', `Cannot close port ${p.port}`, 'No owning PID was reported for this socket.');
+        return;
+      }
+      setClosingKey(rowKey);
+      try {
+        if (managedServer) {
+          await stopServer(managedServer.id);
+          pushToast('success', `Closed port ${p.port}`, `Stopped ${managedServer.name}`);
+        } else if (p.pid) {
+          await api.killProcess(p.pid, 'SIGTERM');
+          pushToast('success', `Closed port ${p.port}`, `Terminated ${p.processName} (PID ${p.pid})`);
+        }
+        window.setTimeout(() => {
+          void load();
+        }, 400);
+      } catch (err) {
+        pushToast(
+          'error',
+          `Failed to close port ${p.port}`,
+          err instanceof Error ? err.message : 'Process could not be terminated.'
+        );
+      } finally {
+        setClosingKey(null);
+      }
+    },
+    [load, pushToast, servers, stopServer]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -93,6 +137,38 @@ export function PortsPage() {
             Bound
           </span>
         ),
+    },
+    {
+      key: 'actions',
+      header: 'Action',
+      align: 'right',
+      render: (p) => {
+        const rowKey = `${p.protocol}-${p.address}-${p.port}`;
+        const isProtectedPort = p.port === 3000;
+        const canClose = !isProtectedPort && Boolean(p.pid);
+        return (
+          <Button
+            size="xs"
+            variant="danger"
+            loading={closingKey === rowKey}
+            disabled={!canClose}
+            title={
+              isProtectedPort
+                ? 'ServerHub active port'
+                : !p.pid
+                ? 'No owning PID available'
+                : `Close port ${p.port} (${p.processName})`
+            }
+            icon={<PowerOff className="w-3.5 h-3.5" />}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleClosePort(p);
+            }}
+          >
+            {isProtectedPort ? 'System' : 'Close Port'}
+          </Button>
+        );
+      },
     },
   ];
 

@@ -21,6 +21,7 @@ import {
   Tag,
   Trash2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -106,7 +107,7 @@ function parseUnifiedToSideBySide(diffText: string): DiffRow[] {
 }
 
 export function GitPage() {
-  const { refreshAll } = useServerHub();
+  const { refreshAll, servers } = useServerHub();
   const { pushToast } = useToast();
 
   const [gitAvailable, setGitAvailable] = useState(true);
@@ -126,6 +127,7 @@ export function GitPage() {
 
   // Diff & Commit state
   const [selectedFile, setSelectedFile] = useState<GitFileChange | null>(null);
+  const [inspectedCommitLabel, setInspectedCommitLabel] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [diffText, setDiffText] = useState('');
   const [diffLoading, setDiffLoading] = useState(false);
@@ -136,8 +138,9 @@ export function GitPage() {
   const [blameLines, setBlameLines] = useState<GitBlameLine[]>([]);
   const [blameFile, setBlameFile] = useState<string>('');
 
-  // .gitignore editor
+  // .gitignore editor (lazy-loaded when tab opens)
   const [gitignoreContent, setGitignoreContent] = useState('');
+  const [gitignoreLoadedRepo, setGitignoreLoadedRepo] = useState<string | null>(null);
 
   // Dialogs & Forms
   const [cloneOpen, setCloneOpen] = useState(false);
@@ -164,7 +167,7 @@ export function GitPage() {
 
   const loadRepoDetails = useCallback(async (targetRepo: string) => {
     try {
-      const [statusRes, branchRes, histRes, stashRes, wtRes, remRes, tagRes, igRes] = await Promise.all([
+      const [statusRes, branchRes, histRes, stashRes, wtRes, remRes, tagRes] = await Promise.all([
         api.getGitStatus(targetRepo),
         api.listGitBranches(targetRepo),
         api.getGitHistory(targetRepo, 40),
@@ -172,7 +175,6 @@ export function GitPage() {
         api.listGitWorktrees(targetRepo),
         api.listGitRemotes(targetRepo),
         api.listGitTags(targetRepo),
-        api.readGitignore(targetRepo),
       ]);
       setStatus(statusRes.status);
       setBranches(branchRes.branches);
@@ -181,14 +183,11 @@ export function GitPage() {
       setWorktrees(wtRes.worktrees);
       setRemotes(remRes.remotes);
       setTags(tagRes.tags);
-      setGitignoreContent(igRes.content);
 
-      const firstChange = statusRes.status?.changes[0] || null;
+      // Keep diff closed unless the user explicitly clicked a file that is still changed
       setSelectedFile((prev) => {
-        if (prev && statusRes.status?.changes.some((c) => c.path === prev.path)) {
-          return statusRes.status.changes.find((c) => c.path === prev.path) || firstChange;
-        }
-        return firstChange;
+        if (!prev) return null;
+        return statusRes.status?.changes.find((c) => c.path === prev.path) || null;
       });
     } catch (err) {
       pushToast('error', 'Failed to load repository details', err instanceof Error ? err.message : undefined);
@@ -214,24 +213,48 @@ export function GitPage() {
     }
   }, [loadRepoDetails, repoPath]);
 
-  useEffect(() => {
-    void loadRepos();
-  }, [loadRepos]);
+  const serverScanKey = useMemo(
+    () => servers.map((s) => `${s.id}:${s.cwd || '.'}`).sort().join('|'),
+    [servers]
+  );
 
   useEffect(() => {
-    if (!status) {
+    void loadRepos();
+  }, [loadRepos, serverScanKey]);
+
+  // Lazy-load .gitignore only when the user opens the .gitignore tab
+  useEffect(() => {
+    if (activeTab !== 'gitignore' || !status || gitignoreLoadedRepo === repoPath) return;
+    let active = true;
+    api
+      .readGitignore(repoPath)
+      .then((res) => {
+        if (active) {
+          setGitignoreContent(res.content);
+          setGitignoreLoadedRepo(repoPath);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTab, gitignoreLoadedRepo, repoPath, status]);
+
+  // Only fetch a diff when the user explicitly selects a file
+  useEffect(() => {
+    if (inspectedCommitLabel) return;
+    if (!status || !selectedFile) {
       setDiffText('');
+      setDiffLoading(false);
       return;
     }
     let active = true;
     setDiffLoading(true);
-    const req = !selectedFile
-      ? api.getGitDiff(repoPath)
-      : api.getGitDiff(repoPath, {
-          filePath: selectedFile.path,
-          staged: selectedFile.staged && !selectedFile.unstaged,
-        });
-    req
+    api
+      .getGitDiff(repoPath, {
+        filePath: selectedFile.path,
+        staged: selectedFile.staged && !selectedFile.unstaged,
+      })
       .then((d) => {
         if (active) setDiffText(d.diff);
       })
@@ -244,7 +267,7 @@ export function GitPage() {
     return () => {
       active = false;
     };
-  }, [repoPath, selectedFile, status]);
+  }, [inspectedCommitLabel, repoPath, selectedFile, status]);
 
   const splitRows = useMemo(() => parseUnifiedToSideBySide(diffText), [diffText]);
 
@@ -531,9 +554,105 @@ export function GitPage() {
         </div>
       </div>
 
+      {/* Discovered Repository Cards (auto-scanned from workspace + added server paths) */}
+      {repos.length > 0 && (
+        <section aria-label="Discovered Git repositories" className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
+              Repositories ({repos.length})
+            </h2>
+            <span className="text-[11px] text-muted">
+              Auto-scanned from workspace & server paths
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {repos.map((r) => {
+              const isSelected = r.relativePath === repoPath;
+              const linkedNames = r.linkedServerIds
+                .map((id) => servers.find((s) => s.id === id)?.name)
+                .filter((name): name is string => Boolean(name));
+              return (
+                <button
+                  key={r.relativePath}
+                  type="button"
+                  onClick={() => {
+                    setRepoPath(r.relativePath);
+                    void loadRepoDetails(r.relativePath);
+                  }}
+                  aria-pressed={isSelected}
+                  className={`text-left rounded-xl glass-card server-card-spring p-4 flex flex-col gap-2.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2 ${
+                    isSelected
+                      ? 'border-accent ring-1 ring-accent/25'
+                      : 'border-border-subtle hover:border-border-strong'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`server-card-icon w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'bg-accent/15 border-accent/35 text-accent'
+                            : 'bg-elevated border-border-subtle text-secondary'
+                        }`}
+                      >
+                        <FolderGit2 className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-semibold text-primary truncate">{r.name}</div>
+                        <div className="text-[11.5px] font-mono text-muted truncate">
+                          {r.relativePath === '.' ? 'Workspace Root' : r.relativePath}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums shrink-0 border ${
+                        r.dirtyCount > 0
+                          ? 'bg-amber-500/12 border-amber-500/25 text-amber-700 dark:text-amber-300'
+                          : 'bg-emerald-500/12 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {r.dirtyCount > 0 ? `${r.dirtyCount} changed` : 'clean'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-secondary">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-elevated border border-border-subtle text-primary max-w-[150px] truncate">
+                      <GitBranchIcon className="w-3 h-3 text-accent shrink-0" />
+                      <span className="truncate">{r.branch}</span>
+                    </span>
+                    {r.shortHash && <span className="text-muted">{r.shortHash}</span>}
+                    {(r.ahead > 0 || r.behind > 0) && (
+                      <span className="text-muted tabular-nums">
+                        {r.ahead > 0 ? `↑${r.ahead}` : ''}
+                        {r.ahead > 0 && r.behind > 0 ? ' ' : ''}
+                        {r.behind > 0 ? `↓${r.behind}` : ''}
+                      </span>
+                    )}
+                  </div>
+
+                  {linkedNames.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-border-subtle/70">
+                      <span className="text-[11px] text-muted mr-0.5">Server:</span>
+                      {linkedNames.map((name) => (
+                        <span
+                          key={name}
+                          className="px-1.5 py-0.5 rounded bg-elevated/80 border border-border-subtle text-[11px] text-primary truncate max-w-[160px]"
+                        >
+                          {name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Repo Summary Strip */}
       {status && (
-        <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-xl glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-accent/12 text-accent text-[12px] font-mono">
               <GitBranchIcon className="w-3.5 h-3.5" />
@@ -563,7 +682,7 @@ export function GitPage() {
 
       {loading && repos.length === 0 ? (
         <div className="space-y-4">
-          <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3 flex items-center justify-between gap-4">
+          <div className="rounded-xl glass-card px-4 py-3 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <Skeleton className="h-6 w-24 rounded-md" />
               <Skeleton className="h-4 w-16" />
@@ -612,11 +731,24 @@ export function GitPage() {
           />
 
           {/* Tab 1: Changes & Diff */}
-          {activeTab === 'changes' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-4 space-y-4">
+          {activeTab === 'changes' && (() => {
+            const diffOpen = Boolean(selectedFile || inspectedCommitLabel);
+            const toggleFileDiff = (file: GitFileChange) => {
+              setInspectedCommitLabel(null);
+              setAiDiffSummary(null);
+              setSelectedFile((prev) => (prev?.path === file.path && prev.staged === file.staged && prev.unstaged === file.unstaged ? null : file));
+            };
+            const closeDiff = () => {
+              setSelectedFile(null);
+              setInspectedCommitLabel(null);
+              setDiffText('');
+              setAiDiffSummary(null);
+            };
+            return (
+            <div className={diffOpen ? 'grid grid-cols-1 lg:grid-cols-12 gap-4' : 'space-y-4'}>
+              <div className={diffOpen ? 'lg:col-span-4 space-y-4' : 'space-y-4'}>
                 {/* Commit Box */}
-                <div className="rounded-xl border border-border-subtle bg-surface p-3.5 space-y-3">
+                <div className="rounded-xl glass-card p-3.5 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[13px] font-medium text-primary">Commit Changes</span>
                     <Button
@@ -655,7 +787,7 @@ export function GitPage() {
                 </div>
 
                 {/* Staged */}
-                <div className="rounded-xl border border-border-subtle bg-surface p-3.5 space-y-2">
+                <div className="rounded-xl glass-card p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] font-medium text-primary">
                       Staged ({stagedFiles.length})
@@ -669,7 +801,7 @@ export function GitPage() {
                   {stagedFiles.length === 0 ? (
                     <div className="text-[12px] text-muted py-2">No staged changes.</div>
                   ) : (
-                    <div className="space-y-1 max-h-44 overflow-y-auto">
+                    <div className={`space-y-1 overflow-y-auto ${diffOpen ? 'max-h-44' : 'max-h-72'}`}>
                       {stagedFiles.map((f) => (
                         <div
                           key={`staged-${f.path}`}
@@ -679,7 +811,7 @@ export function GitPage() {
                         >
                           <button
                             type="button"
-                            onClick={() => setSelectedFile(f)}
+                            onClick={() => toggleFileDiff(f)}
                             className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
                           >
                             <span className="font-mono text-emerald-700 dark:text-emerald-400 shrink-0">{f.indexStatus}</span>
@@ -701,7 +833,7 @@ export function GitPage() {
                 </div>
 
                 {/* Unstaged / Untracked / Conflicted */}
-                <div className="rounded-xl border border-border-subtle bg-surface p-3.5 space-y-2">
+                <div className="rounded-xl glass-card p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] font-medium text-primary">
                       Working Changes ({workingFiles.length})
@@ -715,7 +847,7 @@ export function GitPage() {
                   {workingFiles.length === 0 ? (
                     <div className="text-[12px] text-muted py-2">Working tree clean.</div>
                   ) : (
-                    <div className="space-y-1 max-h-60 overflow-y-auto">
+                    <div className={`space-y-1 overflow-y-auto ${diffOpen ? 'max-h-60' : 'max-h-[420px]'}`}>
                       {workingFiles.map((f) => (
                         <div
                           key={`wt-${f.path}`}
@@ -725,7 +857,7 @@ export function GitPage() {
                         >
                           <button
                             type="button"
-                            onClick={() => setSelectedFile(f)}
+                            onClick={() => toggleFileDiff(f)}
                             className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
                           >
                             <span
@@ -786,13 +918,14 @@ export function GitPage() {
                 </div>
               </div>
 
-              {/* Diff Viewer */}
-              <div className="lg:col-span-8 rounded-xl border border-border-subtle bg-surface flex flex-col overflow-hidden">
+              {/* Diff Viewer (renders only after clicking a file or commit) */}
+              {diffOpen && (
+              <div className="lg:col-span-8 rounded-xl glass-card flex flex-col overflow-hidden">
                 <div className="px-4 py-3 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileCode2 className="w-4 h-4 text-accent shrink-0" />
                     <span className="font-mono text-[13px] text-primary truncate">
-                      {selectedFile ? selectedFile.path : 'Repository Working Diff'}
+                      {selectedFile ? selectedFile.path : inspectedCommitLabel}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -860,6 +993,15 @@ export function GitPage() {
                     >
                       Side-by-Side
                     </Button>
+                    <button
+                      type="button"
+                      aria-label="Close diff viewer"
+                      title="Close diff"
+                      onClick={closeDiff}
+                      className="apple-btn apple-btn-ghost p-1.5 rounded-lg text-muted hover:text-primary cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
@@ -949,14 +1091,16 @@ export function GitPage() {
                   )}
                 </div>
               </div>
+              )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Tab 2: Branches, Stashes, Remotes & Tags */}
           {activeTab === 'branches' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Branches */}
-              <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+              <div className="rounded-xl glass-card p-4 space-y-3">
                 <div className="text-[14px] font-medium text-primary">Branches</div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
@@ -1056,7 +1200,7 @@ export function GitPage() {
 
               {/* Stashes, Remotes & Tags */}
               <div className="space-y-4">
-                <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+                <div className="rounded-xl glass-card p-4 space-y-3">
                   <div className="flex items-center gap-2 text-[14px] font-medium text-primary">
                     <Archive className="w-4 h-4 text-accent" />
                     <span>Stashes</span>
@@ -1142,7 +1286,7 @@ export function GitPage() {
                   )}
                 </div>
 
-                <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+                <div className="rounded-xl glass-card p-4 space-y-3">
                   <div className="flex items-center gap-2 text-[14px] font-medium text-primary">
                     <Globe className="w-4 h-4 text-accent" />
                     <span>Remotes & Tags</span>
@@ -1262,7 +1406,7 @@ export function GitPage() {
           {/* Tab 3: Worktrees + Branch Server Launcher */}
           {activeTab === 'worktrees' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+              <div className="lg:col-span-5 rounded-xl glass-card p-4 space-y-3">
                 <div className="text-[14px] font-medium text-primary">Create Parallel Worktree</div>
                 <p className="text-[12px] text-secondary">
                   Run separate branches simultaneously in dedicated directories with automatic conflict-free server ports.
@@ -1334,7 +1478,7 @@ export function GitPage() {
                 </div>
               </div>
 
-              <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+              <div className="lg:col-span-7 rounded-xl glass-card p-4 space-y-3">
                 <div className="text-[14px] font-medium text-primary">Active Worktrees ({worktrees.length})</div>
                 <div className="divide-y divide-border-subtle border border-border-subtle rounded-lg">
                   {worktrees.map((wt) => (
@@ -1384,7 +1528,7 @@ export function GitPage() {
           {activeTab === 'history' && (
             <div className="space-y-4">
               {blameLines.length > 0 && (
-                <div className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+                <div className="rounded-xl glass-card overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-border-subtle flex items-center justify-between">
                     <span className="font-mono text-[12px] text-primary">Git Blame: {blameFile}</span>
                     <Button size="xs" variant="ghost" onClick={() => setBlameLines([])}>
@@ -1405,7 +1549,7 @@ export function GitPage() {
                 </div>
               )}
 
-              <div className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+              <div className="rounded-xl glass-card overflow-hidden">
                 <div className="px-4 py-3 border-b border-border-subtle flex items-center gap-2 text-[14px] font-medium text-primary">
                   <History className="w-4 h-4 text-accent" />
                   <span>Commit History</span>
@@ -1432,10 +1576,18 @@ export function GitPage() {
                           size="xs"
                           variant="outline"
                           onClick={async () => {
-                            const res = await api.getGitDiff(repoPath, { commitHash: c.hash });
-                            setDiffText(res.diff);
                             setSelectedFile(null);
+                            setInspectedCommitLabel(`${c.shortHash} — ${c.subject}`);
+                            setDiffLoading(true);
                             setActiveTab('changes');
+                            try {
+                              const res = await api.getGitDiff(repoPath, { commitHash: c.hash });
+                              setDiffText(res.diff);
+                            } catch {
+                              setDiffText('');
+                            } finally {
+                              setDiffLoading(false);
+                            }
                           }}
                         >
                           Inspect Diff
@@ -1466,7 +1618,7 @@ export function GitPage() {
 
           {/* Tab 5: .gitignore Editor */}
           {activeTab === 'gitignore' && (
-            <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+            <div className="rounded-xl glass-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[14px] font-medium text-primary">.gitignore Editor</div>

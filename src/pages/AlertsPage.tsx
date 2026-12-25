@@ -398,7 +398,7 @@ export function AlertsPage() {
               description="Alerts appear here when a managed server crashes unexpectedly, host thresholds trigger, or an Auto-Heal rule runs."
             />
           ) : (
-            <div className="rounded-xl border border-border-subtle bg-surface divide-y divide-border-subtle overflow-hidden">
+            <div className="rounded-xl glass-card divide-y divide-border-subtle overflow-hidden">
               {filtered.map((a) => {
                 const Icon =
                   a.severity === 'critical'
@@ -459,7 +459,7 @@ export function AlertsPage() {
       {section === 'telegram' && (
         <div className="space-y-5 max-w-4xl">
           {/* Card 1: Credentials, Webhook Endpoint & Test Pings */}
-          <div className="rounded-2xl border border-border-subtle bg-surface p-6 space-y-5">
+          <div className="rounded-2xl glass-card p-6 space-y-5">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-border-subtle">
               <div className="flex items-start gap-3 flex-1 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-elevated border border-border-subtle flex items-center justify-center text-[var(--accent-text)] shrink-0">
@@ -631,7 +631,7 @@ export function AlertsPage() {
           </div>
 
           {/* Card 2: Formatting Templates for Critical Host Telemetry Events */}
-          <div className="rounded-2xl border border-border-subtle bg-surface p-6 space-y-4">
+          <div className="rounded-2xl glass-card p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-border-subtle">
               <div className="flex items-start gap-2.5">
                 <FileCode2 className="w-4 h-4 text-[var(--accent-text)] mt-1 shrink-0" />
@@ -742,7 +742,7 @@ export function AlertsPage() {
       {section === 'auto-heal' && (
         <div className="space-y-5">
           {/* Create Auto-Heal Rule Card */}
-          <div className="rounded-2xl border border-border-subtle bg-surface p-5 space-y-4">
+          <div className="rounded-2xl glass-card p-5 space-y-4">
             <div>
               <h2 className="text-[15px] font-semibold text-primary">Create Auto-Heal Rule</h2>
               <p className="text-[12.5px] text-secondary mt-0.5">
@@ -839,7 +839,7 @@ export function AlertsPage() {
               description="Create a rule above to automatically restart crashed services or contain high CPU/RAM usage."
             />
           ) : (
-            <div className="rounded-xl border border-border-subtle bg-surface divide-y divide-border-subtle overflow-hidden">
+            <div className="rounded-xl glass-card divide-y divide-border-subtle overflow-hidden">
               {rules.map((rule) => {
                 const targetName =
                   rule.serverId === 'all'

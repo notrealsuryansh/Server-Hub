@@ -86,7 +86,7 @@ export function PartitionsOverviewPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl glass-card p-4">
         <div className="flex items-center gap-3 min-w-0">
           {collisions.length === 0 ? (
             <CheckCircle2 className="w-5 h-5 text-success shrink-0" />
@@ -158,7 +158,7 @@ export function PartitionsOverviewPanel() {
             return (
               <div
                 key={row.serverId}
-                className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3"
+                className="rounded-xl glass-card p-4 space-y-3"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">

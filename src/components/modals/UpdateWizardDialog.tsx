@@ -79,13 +79,19 @@ export function UpdateWizardDialog() {
   const busy = installingUpdate || downloadingInstaller;
 
   const selectableAssets = useMemo(() => {
-    const list = releaseAssets?.assets || [];
+    const list = (releaseAssets?.assets || []).filter(
+      (a) => !a.name.toLowerCase().startsWith('linuxdeploy') && !a.name.toLowerCase().startsWith('appimagetool')
+    );
     const installers = list.filter((a) => a.kind === 'installer');
     return installers.length > 0 ? installers : list;
   }, [releaseAssets]);
 
   const selectedAsset = useMemo(
-    () => selectableAssets.find((a) => a.name === selectedAssetName) || selectableAssets[0] || null,
+    () =>
+      selectableAssets.find((a) => a.name === selectedAssetName) ||
+      selectableAssets.find((a) => a.recommended) ||
+      selectableAssets[0] ||
+      null,
     [selectableAssets, selectedAssetName]
   );
 
@@ -288,14 +294,21 @@ export function UpdateWizardDialog() {
 
         {/* Release package selector (direct in-modal selection, no browser redirect) */}
         {!isSignedInApp && (
-          <div className="rounded-xl border border-border-subtle bg-surface/60 px-3.5 py-2.5 space-y-2">
+          <div className="rounded-xl glass-card px-3.5 py-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[11.5px] font-medium text-primary">Release Package</div>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[11.5px] font-medium text-primary">Release Package</span>
+                {releaseAssets?.hostPlatform && (
+                  <span className="px-1.5 py-0.5 rounded bg-elevated border border-border-subtle text-[10.5px] font-mono text-secondary truncate">
+                    Auto: {platformLabel(releaseAssets.hostPlatform, releaseAssets.hostArch || null)}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={loadingReleaseAssets || busy}
                 onClick={() => void loadReleaseAssets()}
-                className="inline-flex items-center gap-1 text-[11px] text-secondary hover:text-primary disabled:opacity-50 transition-colors"
+                className="inline-flex items-center gap-1 text-[11px] text-secondary hover:text-primary disabled:opacity-50 transition-colors cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-3 h-3 ${loadingReleaseAssets ? 'animate-spin' : ''}`} />
                 Refresh
@@ -362,7 +375,7 @@ export function UpdateWizardDialog() {
         )}
 
         {/* Step checklist */}
-        <div className="rounded-xl border border-border-subtle divide-y divide-border-subtle bg-surface/60 text-[12.5px]">
+        <div className="rounded-xl glass-card divide-y divide-border-subtle text-[12.5px]">
           <div className="px-3.5 py-2.5 flex items-center gap-3">
             {backupDone ? (
               <CheckCircle2 className="w-4 h-4 text-success shrink-0" />

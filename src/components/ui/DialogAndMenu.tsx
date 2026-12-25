@@ -31,7 +31,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 dark:bg-black/55 apple-backdrop-fade"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 dark:bg-black/70 backdrop-blur-md apple-backdrop-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -40,12 +40,12 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidth} rounded-[24px] desktop-glass-surface liquid-glass-panel liquid-glass-modal shadow-2xl overflow-hidden flex flex-col max-h-[88vh] apple-modal-zoom`}
+        className={`w-full ${maxWidth} rounded-[24px] liquid-glass-panel liquid-glass-modal shadow-2xl overflow-hidden flex flex-col max-h-[92vh] apple-modal-zoom`}
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-border-subtle">
+        <div className="shrink-0 flex items-start justify-between gap-4 px-5 py-3.5 border-b border-border-subtle">
           <div>
             <h2 className="text-[16px] font-semibold text-primary">{title}</h2>
-            {description && <p className="text-[13px] text-secondary mt-0.5">{description}</p>}
+            {description && <p className="text-[12.5px] text-secondary mt-0.5">{description}</p>}
           </div>
           <button
             type="button"
@@ -56,9 +56,11 @@ export function Dialog({
             <X className="w-[18px] h-[18px]" />
           </button>
         </div>
-        <div className="px-5 py-4 overflow-y-auto">{children}</div>
+        <div className="min-h-0 flex-1 px-5 py-3.5 overflow-y-auto overscroll-contain sidebar-flat-scroll">
+          {children}
+        </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 border-t border-border-subtle bg-elevated/40">
+          <div className="shrink-0 flex items-center justify-end gap-2.5 px-5 py-3 border-t border-border-subtle bg-elevated/40">
             {footer}
           </div>
         )}

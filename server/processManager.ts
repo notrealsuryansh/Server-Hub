@@ -69,6 +69,89 @@ interface RuntimeState {
   stopping: boolean;
   commitHash: string | null;
   branch: string | null;
+  usedShellGroup?: boolean;
+}
+
+const WINDOWS_SHELL_SHIMS = new Set([
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'bun',
+  'bunx',
+  'tsc',
+  'tsx',
+  'vite',
+  'next',
+  'nuxt',
+  'astro',
+  'ng',
+  'turbo',
+  'eslint',
+  'prettier',
+  'pip',
+  'pip3',
+  'uvicorn',
+  'gunicorn',
+  'poetry',
+  'flask',
+  'pytest',
+  'bundle',
+  'rails',
+]);
+
+function commandNeedsShell(commandLine: string, firstToken: string): boolean {
+  if (/&&|\|\||[|;<>`]|\$\(/.test(commandLine)) return true;
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(commandLine.trim())) return true;
+  if (process.platform === 'win32') {
+    const base = firstToken.replace(/^.*[\\/]/, '').toLowerCase();
+    if (base.endsWith('.cmd') || base.endsWith('.bat') || WINDOWS_SHELL_SHIMS.has(base)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildErrorHint(message: string, bin: string, port: number | null): string | null {
+  if (/ENOENT/i.test(message)) {
+    if (bin === 'python3') return 'Hint: "python3" was not found on PATH. Try "python" or install Python 3.';
+    if (bin === 'python') return 'Hint: "python" was not found on PATH. Try "python3" or install Python 3.';
+    return `Hint: "${bin}" was not found on PATH. Verify it is installed or use the full executable path.`;
+  }
+  if (/EADDRINUSE/i.test(message)) {
+    return `Hint: Port${port ? ` ${port}` : ''} is already in use. Stop the conflicting process or assign a free port.`;
+  }
+  return null;
+}
+
+function terminateProcessTree(child: ChildProcess, signal: NodeJS.Signals, usedShellGroup = false) {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    const args = signal === 'SIGKILL' ? ['/pid', String(pid), '/T', '/F'] : ['/pid', String(pid), '/T'];
+    try {
+      const killer = spawn('taskkill', args, { stdio: 'ignore', windowsHide: true });
+      killer.unref();
+      if (signal === 'SIGKILL') {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    } catch {
+      // Fallback to direct kill below
+    }
+  } else if (usedShellGroup) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fallback to direct kill below
+    }
+  }
+  child.kill(signal);
 }
 
 export type LogListener = (entry: LogEntry) => void;
@@ -383,22 +466,46 @@ export class ProcessManager {
       return { ok: true };
     }
 
+    const failStart = (message: string) => {
+      const prev = this.runtimes.get(id);
+      this.runtimes.set(id, {
+        status: 'error',
+        pid: null,
+        startedAt: null,
+        cpuPercent: 0,
+        ramMb: 0,
+        restartCount: prev?.restartCount ?? 0,
+        lastExitCode: 1,
+        child: null,
+        stopping: false,
+        commitHash: prev?.commitHash ?? null,
+        branch: prev?.branch ?? null,
+      });
+      this.appendLog(id, cfg.name, cfg.runtime, 'ERROR', message, 'system');
+      this.recordActivity('error', `${cfg.name} failed to start`, message);
+      this.notifyState();
+      return { ok: false, error: message };
+    };
+
     let safeCwd: string;
     try {
       safeCwd = resolveSafeWorkspacePath(cfg.cwd || '.');
       if (!fs.existsSync(safeCwd) || !fs.statSync(safeCwd).isDirectory()) {
-        return { ok: false, error: `Working directory does not exist: ${cfg.cwd}` };
+        return failStart(`Working directory does not exist inside workspace: ${cfg.cwd}`);
       }
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Invalid working directory.' };
+      return failStart(err instanceof Error ? err.message : 'Invalid working directory.');
     }
 
-    const tokens = tokenizeCommand(cfg.command.trim());
+    const trimmedCommand = cfg.command.trim();
+    const tokens = tokenizeCommand(trimmedCommand);
     if (tokens.length === 0) {
-      return { ok: false, error: 'Launch command cannot be empty.' };
+      return failStart('Launch command cannot be empty.');
     }
 
     const [bin, ...args] = tokens;
+    const useShell = commandNeedsShell(trimmedCommand, bin);
+    const useShellGroup = useShell && process.platform !== 'win32';
     const globalEnvs = this.store.listEnvVars('global');
     const serverEnvs = this.store.listEnvVars(id);
     const mergedEnv: Record<string, string | undefined> = { ...process.env };
@@ -443,12 +550,22 @@ export class ProcessManager {
     for (const ev of serverEnvs) mergedEnv[ev.key] = ev.value;
 
     try {
-      const child = spawn(bin, args, {
-        cwd: safeCwd,
-        env: mergedEnv as NodeJS.ProcessEnv,
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const child = useShell
+        ? spawn(trimmedCommand, {
+            cwd: safeCwd,
+            env: mergedEnv as NodeJS.ProcessEnv,
+            shell: true,
+            detached: useShellGroup,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          })
+        : spawn(bin, args, {
+            cwd: safeCwd,
+            env: mergedEnv as NodeJS.ProcessEnv,
+            shell: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
 
       const state: RuntimeState = {
         status: 'running',
@@ -462,6 +579,7 @@ export class ProcessManager {
         stopping: false,
         commitHash: existing?.commitHash ?? null,
         branch: existing?.branch ?? null,
+        usedShellGroup: useShellGroup,
       };
       this.runtimes.set(id, state);
 
@@ -476,7 +594,14 @@ export class ProcessManager {
           // Non-fatal metadata enrichment; ignore git lookup errors
         });
 
-      this.appendLog(id, cfg.name, cfg.runtime, 'INFO', `Started process (PID ${child.pid ?? 'unknown'}): ${cfg.command}`, 'system');
+      this.appendLog(
+        id,
+        cfg.name,
+        cfg.runtime,
+        'INFO',
+        `Started process (PID ${child.pid ?? 'unknown'}${useShell ? ', shell' : ''}): ${cfg.command}`,
+        'system'
+      );
       this.recordActivity('start', `${cfg.name} started`, `PID ${child.pid ?? '—'} · ${cfg.command}`);
       this.notifyState();
 
@@ -492,6 +617,10 @@ export class ProcessManager {
         for (const line of parts) {
           if (!line.trim()) continue;
           this.appendLog(id, cfg.name, cfg.runtime, inferLogLevel(line, isStderr), line, 'server');
+          const hint = buildErrorHint(line, bin, cfg.port ?? null);
+          if (hint && /EADDRINUSE/i.test(line)) {
+            this.appendLog(id, cfg.name, cfg.runtime, 'WARN', hint, 'system');
+          }
         }
       };
       const flushRemainders = () => {
@@ -508,12 +637,22 @@ export class ProcessManager {
       child.stdout?.on('data', (d: Buffer) => handleChunk(d, false));
       child.stderr?.on('data', (d: Buffer) => handleChunk(d, true));
 
+      let finalized = false;
+      let exitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
       child.on('error', (err) => {
+        if (finalized) return;
+        finalized = true;
+        if (exitFallbackTimer) clearTimeout(exitFallbackTimer);
         flushRemainders();
         state.status = 'error';
         state.pid = null;
         state.child = null;
         this.appendLog(id, cfg.name, cfg.runtime, 'ERROR', `Failed to launch: ${err.message}`, 'system');
+        const hint = buildErrorHint(err.message, bin, cfg.port ?? null);
+        if (hint) {
+          this.appendLog(id, cfg.name, cfg.runtime, 'WARN', hint, 'system');
+        }
         this.emitAlert('critical', cfg.name, 'Process launch failure', err.message);
         this.recordIncident({
           serverId: id,
@@ -532,7 +671,13 @@ export class ProcessManager {
         this.notifyState();
       });
 
-      child.on('exit', (code, signal) => {
+      const finalizeExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (finalized) return;
+        finalized = true;
+        if (exitFallbackTimer) {
+          clearTimeout(exitFallbackTimer);
+          exitFallbackTimer = null;
+        }
         flushRemainders();
         const wasStopping = state.stopping;
         state.pid = null;
@@ -652,11 +797,20 @@ export class ProcessManager {
             }
           }, delayMs);
         }
+      };
+
+      // Wait briefly for stdio streams to finish draining on 'close' so final crash tracebacks are never lost.
+      child.once('exit', (code, signal) => {
+        if (finalized) return;
+        exitFallbackTimer = setTimeout(() => finalizeExit(code, signal), 200);
+      });
+      child.once('close', (code, signal) => {
+        finalizeExit(code, signal);
       });
 
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to spawn process.' };
+      return failStart(err instanceof Error ? err.message : 'Failed to spawn process.');
     }
   }
 
@@ -679,7 +833,7 @@ export class ProcessManager {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         try {
-          child.kill('SIGKILL');
+          terminateProcessTree(child, 'SIGKILL', st.usedShellGroup);
         } catch {
           // ignore
         }
@@ -694,7 +848,7 @@ export class ProcessManager {
       });
 
       try {
-        child.kill('SIGTERM');
+        terminateProcessTree(child, 'SIGTERM', st.usedShellGroup);
       } catch (err) {
         clearTimeout(timer);
         resolve({ ok: false, error: err instanceof Error ? err.message : 'Failed to stop process.' });
@@ -714,7 +868,7 @@ export class ProcessManager {
     }
     st.stopping = true;
     try {
-      st.child.kill('SIGKILL');
+      terminateProcessTree(st.child, 'SIGKILL', st.usedShellGroup);
       if (cfg) {
         this.appendLog(id, cfg.name, cfg.runtime, 'WARN', 'Process force-stopped (SIGKILL) by user.', 'system');
       }

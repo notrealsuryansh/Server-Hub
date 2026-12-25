@@ -214,7 +214,7 @@ export function PartitionEditor({
       />
 
       {/* Redis Partition */}
-      <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
+      <div className="rounded-lg glass-card p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-rose-600 dark:text-rose-400" />
@@ -266,7 +266,7 @@ export function PartitionEditor({
       </div>
 
       {/* Database Partition */}
-      <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
+      <div className="rounded-lg glass-card p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -364,7 +364,7 @@ export function PartitionEditor({
       </div>
 
       {/* Qdrant Vector DB Partition */}
-      <div className="rounded-lg border border-border-subtle bg-surface/60 p-3 space-y-2.5">
+      <div className="rounded-lg glass-card p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-pink-600 dark:text-pink-400" />
@@ -413,7 +413,7 @@ export function PartitionEditor({
       {(value.custom || []).length > 0 && (
         <div className="space-y-2">
           {(value.custom || []).map((c) => (
-            <div key={c.id} className="rounded-lg border border-border-subtle bg-surface/60 p-2.5 grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+            <div key={c.id} className="rounded-lg glass-card p-2.5 grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
               <div className="sm:col-span-3">
                 <Input
                   label="Service"

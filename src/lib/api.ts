@@ -38,10 +38,14 @@ import type {
   PortInfo,
   ProcessInfo,
   ReleaseAssetsResponse,
+  RemoteAgentMeta,
+  RemoteAgentSnapshot,
   RemoteServer,
   ServerGroup,
   ServerPartitionsConfig,
   ServerRepoLink,
+  SshConnectionLog,
+  SshVerifyResult,
   StorageBackupInfo,
   StorageBackupResult,
   StorageStats,
@@ -568,13 +572,37 @@ export const api = {
     }),
 
   listTerminalSessions: () =>
-    request<{ sessions: Array<{ id: string; title: string; createdAt: string; history: string }>; cwd: string }>(
-      '/api/terminal/sessions'
-    ),
-  createTerminalSession: (title?: string) =>
-    request<{ session: { id: string; title: string; createdAt: string } }>('/api/terminal/sessions', {
+    request<{
+      sessions: Array<{
+        id: string;
+        title: string;
+        createdAt: string;
+        history: string;
+        cwd?: string;
+        shell?: string;
+        running?: boolean;
+        exited?: boolean;
+        exitCode?: number | null;
+        commands?: string[];
+      }>;
+      cwd: string;
+    }>('/api/terminal/sessions'),
+  createTerminalSession: (title?: string, cwd?: string) =>
+    request<{
+      session: {
+        id: string;
+        title: string;
+        createdAt: string;
+        cwd?: string;
+        shell?: string;
+        running?: boolean;
+        exited?: boolean;
+        exitCode?: number | null;
+        commands?: string[];
+      };
+    }>('/api/terminal/sessions', {
       method: 'POST',
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, cwd }),
     }),
   execTerminalCommand: (id: string, command: string) =>
     request<{ ok: boolean }>(`/api/terminal/sessions/${id}/exec`, {
@@ -585,21 +613,71 @@ export const api = {
     request<{ ok: boolean }>(`/api/terminal/sessions/${id}/interrupt`, { method: 'POST' }),
   clearTerminal: (id: string) =>
     request<{ ok: boolean }>(`/api/terminal/sessions/${id}/clear`, { method: 'POST' }),
+  restartTerminalSession: (id: string) =>
+    request<{
+      session: {
+        id: string;
+        title: string;
+        createdAt: string;
+        cwd?: string;
+        shell?: string;
+        running?: boolean;
+        exited?: boolean;
+        exitCode?: number | null;
+      };
+    }>(`/api/terminal/sessions/${id}/restart`, { method: 'POST' }),
+  completeTerminalInput: (id: string, input: string) =>
+    request<{ replacement: string | null; candidates: string[] }>(
+      `/api/terminal/sessions/${id}/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ input }),
+      }
+    ),
   closeTerminalSession: (id: string) =>
     request<{ ok: boolean }>(`/api/terminal/sessions/${id}`, { method: 'DELETE' }),
 
   listRemotes: () => request<{ remotes: RemoteServer[] }>('/api/remotes'),
+  getRemoteAgentMeta: () => request<RemoteAgentMeta>('/api/remotes/agent/meta'),
+  agentDownloadUrl: (target: 'linux-x64' | 'python' | 'c-source') =>
+    apiUrl(`/api/remotes/agent/download/${target}`),
+  getRemoteSnapshot: (id: string) =>
+    request<{ snapshot: RemoteAgentSnapshot; remote?: RemoteServer }>(`/api/remotes/${id}/snapshot`),
   saveRemote: (remote: Partial<RemoteServer>) =>
     request<{ remote: RemoteServer; remotes: RemoteServer[] }>('/api/remotes', {
       method: 'POST',
       body: JSON.stringify(remote),
     }),
   probeRemote: (id: string) =>
-    request<{ remote: RemoteServer; error?: string; remotes: RemoteServer[] }>(`/api/remotes/${id}/probe`, {
-      method: 'POST',
-    }),
+    request<{ remote: RemoteServer; snapshot?: RemoteAgentSnapshot; error?: string; remotes: RemoteServer[] }>(
+      `/api/remotes/${id}/probe`,
+      { method: 'POST' }
+    ),
   deleteRemote: (id: string) =>
     request<{ ok: boolean; remotes: RemoteServer[] }>(`/api/remotes/${id}`, { method: 'DELETE' }),
+  listSshLogs: (limit = 50) =>
+    request<{ logs: SshConnectionLog[] }>(`/api/remotes/ssh/logs?limit=${encodeURIComponent(String(limit))}`),
+  verifySshConnection: (payload: { host: string; port: number; username: string; keyPath?: string }) =>
+    request<SshVerifyResult>('/api/remotes/ssh/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logSshConnection: (payload: {
+    host: string;
+    port: number;
+    username: string;
+    keyPath?: string;
+    status: 'verified' | 'connected' | 'failed';
+    authMethod?: 'key' | 'agent' | 'tcp-only';
+    latencyMs?: number | null;
+    message?: string;
+  }) =>
+    request<{ log: SshConnectionLog; logs: SshConnectionLog[] }>('/api/remotes/ssh/logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearSshLogs: () =>
+    request<{ ok: boolean; logs: SshConnectionLog[] }>('/api/remotes/ssh/logs', { method: 'DELETE' }),
 
   listEnvironments: (scope?: string) =>
     request<{ variables: EnvVariable[] }>(
@@ -699,7 +777,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  listReleaseAssets: () => request<ReleaseAssetsResponse>('/api/updates/assets'),
+  listReleaseAssets: (target?: { platform?: string; arch?: string }) => {
+    const params = new URLSearchParams();
+    if (target?.platform) params.set('platform', target.platform);
+    if (target?.arch) params.set('arch', target.arch);
+    const qs = params.toString();
+    return request<ReleaseAssetsResponse>(`/api/updates/assets${qs ? `?${qs}` : ''}`);
+  },
   downloadLatestInstaller: (currentVersion: string, assetName?: string, forceRedownload?: boolean) =>
     request<DownloadedInstallerResult>('/api/updates/download', {
       method: 'POST',

@@ -64,7 +64,7 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+    <div className="rounded-xl glass-card overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left">
           <thead>
@@ -136,10 +136,10 @@ export function DataTable<T>({
                     <tr
                       key={key}
                       style={{ height: 'var(--row-height)' }}
-                      className={`transition-colors ${
+                      className={`glass-table-row ${
                         selected
                           ? 'bg-accent/10'
-                          : 'hover:bg-hover/65'
+                          : ''
                       }`}
                     >
                       {columns.map((col, colIdx) => (

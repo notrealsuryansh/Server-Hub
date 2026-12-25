@@ -327,7 +327,7 @@ export function ApiClientPage() {
       {topTab === 'client' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left Rail: Collections & History */}
-          <div className="lg:col-span-4 rounded-xl border border-border-subtle bg-surface flex flex-col overflow-hidden max-h-[720px]">
+          <div className="lg:col-span-4 rounded-xl glass-card flex flex-col overflow-hidden max-h-[720px]">
             <div className="p-2.5 border-b border-border-subtle">
               <div className="apple-segment-group w-full">
                 <button
@@ -436,7 +436,7 @@ export function ApiClientPage() {
 
           {/* Right Builder + Response */}
           <div className="lg:col-span-8 space-y-4">
-            <div className="rounded-xl border border-border-subtle bg-surface p-4 space-y-3">
+            <div className="rounded-xl glass-card p-4 space-y-3">
               {/* Save / Quick Server Target Bar */}
               <div className="flex flex-wrap items-center gap-2">
                 <Input
@@ -663,7 +663,7 @@ export function ApiClientPage() {
             </div>
 
             {/* Response Panel */}
-            <div className="rounded-xl border border-border-subtle bg-surface overflow-hidden">
+            <div className="rounded-xl glass-card overflow-hidden">
               <div className="px-4 py-3 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 text-[13px]">
                   <span className="font-medium text-primary">Response</span>
@@ -745,7 +745,7 @@ export function ApiClientPage() {
       {/* Webhook Inspector Tab */}
       {topTab === 'webhooks' && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-border-subtle bg-surface p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="rounded-xl glass-card p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[13px] font-medium text-primary">
                 <Radio className="w-4 h-4 text-success" />
@@ -801,7 +801,7 @@ export function ApiClientPage() {
             />
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-5 rounded-xl border border-border-subtle bg-surface divide-y divide-border-subtle max-h-[520px] overflow-y-auto">
+              <div className="lg:col-span-5 rounded-xl glass-card divide-y divide-border-subtle max-h-[520px] overflow-y-auto">
                 {webhooks.map((wh) => (
                   <button
                     key={wh.id}
@@ -827,7 +827,7 @@ export function ApiClientPage() {
                 ))}
               </div>
 
-              <div className="lg:col-span-7 rounded-xl border border-border-subtle bg-surface p-4 space-y-4">
+              <div className="lg:col-span-7 rounded-xl glass-card p-4 space-y-4">
                 {selectedWebhook && (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border-subtle">

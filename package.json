@@ -9,6 +9,9 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
+    "headless": "tsx server.ts --headless",
+    "headless:all": "tsx server.ts --headless --start-all",
+    "headless:prod": "node server.mjs --headless",
     "build": "vite build",
     "test:release-version": "node --test scripts/release-version.test.mjs scripts/sync-version.test.mjs scripts/generate-updater-manifest.test.mjs",
     "version:sync": "node scripts/sync-version.mjs",

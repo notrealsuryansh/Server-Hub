@@ -179,7 +179,12 @@ export async function dispatchAlertNotification(
       text,
     });
     result.telegramSent = tgRes.ok;
-    if (!tgRes.ok) result.telegramError = tgRes.error;
+    if (!tgRes.ok) {
+      result.telegramError = tgRes.error;
+      console.error(`[NOTIFY][TELEGRAM ERROR] ${event.source} · ${event.title} -> ${tgRes.error}`);
+    } else if (process.env.SERVERHUB_HEADLESS === '1') {
+      console.log(`[NOTIFY][TELEGRAM OK] ${event.source} · ${event.title}`);
+    }
   }
 
   const webhookUrl = settings.integrations.webhookUrl?.trim();
@@ -198,9 +203,15 @@ export async function dispatchAlertNotification(
         signal: controller.signal,
       });
       result.webhookSent = res.ok;
-      if (!res.ok) result.webhookError = `HTTP ${res.status}`;
+      if (!res.ok) {
+        result.webhookError = `HTTP ${res.status}`;
+        console.error(`[NOTIFY][WEBHOOK ERROR] ${event.source} · ${event.title} -> HTTP ${res.status}`);
+      } else if (process.env.SERVERHUB_HEADLESS === '1') {
+        console.log(`[NOTIFY][WEBHOOK OK] ${event.source} · ${event.title}`);
+      }
     } catch (err) {
       result.webhookError = err instanceof Error ? err.message : 'Webhook request failed';
+      console.error(`[NOTIFY][WEBHOOK ERROR] ${event.source} · ${event.title} -> ${result.webhookError}`);
     } finally {
       clearTimeout(timer);
     }

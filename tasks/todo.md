@@ -17,7 +17,23 @@
 - [ ] Optional: configure `TAURI_SIGNING_PRIVATE_KEY` secret and `tauri-plugin-updater` pubkey to enable signed binary self-updates.
 - [ ] Commit and push `main` to run the full cross-platform GitHub Actions release pipeline.
 
+## Rustle liquid-glass extraction
+
+- [x] Inspect the linked Rustle implementation and identify the core shader, theme, and preset pieces.
+- [x] Extract the portable liquid-glass behavior into a workspace-local reference that maps Rustle concepts to this React/Tauri app.
+- [x] Verify the extraction against the Rustle source and the local app's existing glass system.
+- [x] Package the extraction with a README and implementation-agent prompt under `.liquid/`.
+- [x] Pull the latest `main` and restrict CI/CD release publishing to explicit `v*` tag pushes.
+
 ## Review
+
+### Rustle liquid-glass extraction
+
+- Added `docs/rustle-liquid-glass.glsl` with Rustle's full-screen, dual-Kawase blur, and liquid-lens display stages.
+- Added `docs/rustle-liquid-glass-extract.md` documenting the required OpenGL host responsibilities, theme schema, fallback behavior, and the mapping to this React/Tauri app.
+- Added `.liquid/README.md` and `.liquid/IMPLEMENTATION_PROMPT.md` as the implementation handoff package.
+- Pulled remote `main` through `fd7755e`; branch builds and pull-request builds are disabled, while manual dispatch remains available for verification and only `v*` tag pushes can publish releases.
+- Verification: source comparison against Rustle `main`, `git diff --check`, and `npm run lint`.
 
 ### README visual refresh
 

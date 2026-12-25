@@ -2,10 +2,7 @@ name: ServerHub CI/CD Build & Release
 
 on:
   push:
-    branches: [main, master]
     tags: ['v*']
-  pull_request:
-    branches: [main, master]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -289,7 +286,9 @@ jobs:
   publish-release:
     name: Publish Automated GitHub Release
     needs: [ci-verify, build-desktop, docker-verify]
-    if: github.event_name != 'pull_request'
+    # Publishing is deliberately restricted to an explicit v* tag push.
+    # Manual dispatch can build and verify, but cannot publish a release.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
